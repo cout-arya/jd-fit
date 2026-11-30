@@ -9,6 +9,9 @@ const { safeSet, safeExists } = require('../utils/redisClient');
 const ACCESS_SECRET = process.env.JWT_SECRET || 'secret';
 const REFRESH_SECRET = process.env.JWT_REFRESH_SECRET || 'refresh-secret';
 const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID;
+if (!GOOGLE_CLIENT_ID) {
+    console.warn('WARNING: GOOGLE_CLIENT_ID is not set — Google OAuth will fail.');
+}
 const googleClient = new OAuth2Client(GOOGLE_CLIENT_ID);
 
 // Refresh tokens expire in 7 days — blocklist TTL matches
@@ -183,6 +186,11 @@ router.post('/google', async (req, res) => {
         const { credential } = req.body;
         if (!credential) {
             return res.status(400).json({ error: 'Google credential is required' });
+        }
+
+        if (!GOOGLE_CLIENT_ID) {
+            console.error('Google auth attempted but GOOGLE_CLIENT_ID is not configured');
+            return res.status(500).json({ error: 'Google authentication is not configured on the server' });
         }
 
         // Verify the Google ID token
