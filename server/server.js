@@ -40,6 +40,14 @@ function buildRateLimitStore(prefix) {
 // Required for Render and express-rate-limit to correctly identify client IPs
 app.set('trust proxy', 1);
 
+// ─── COOP Header for Google Sign-In ──────────────────────────────────────────
+// Google Identity Services (GIS) popup requires this header so the popup can
+// postMessage the credential back to the opener window.
+app.use((req, res, next) => {
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+    next();
+});
+
 // ─── CORS Configuration ─────────────────────────────────────────────────────
 const corsOptions = {
     origin: true, // Reflects the requesting origin (allows all origins safely with credentials)
@@ -99,13 +107,12 @@ app.use('/api/cover-letter', coverLetterRoutes);
 
 
 // ─── Database Connection ─────────────────────────────────────────────────────
-if (process.env.MONGO_URI) {
-    mongoose.connect(process.env.MONGO_URI)
-        .then(() => console.log('MongoDB connected'))
-        .catch(err => console.error('MongoDB connection error:', err));
-} else {
-    console.log('MONGO_URI not set, skipping database connection');
+if (!process.env.MONGO_URI) {
+    console.error('FATAL: MONGO_URI is not set. Auth and data features will fail.');
 }
+mongoose.connect(process.env.MONGO_URI || 'mongodb://localhost:27017/resume_analyzer')
+    .then(() => console.log('MongoDB connected'))
+    .catch(err => console.error('MongoDB connection error:', err));
 
 // Health-check
 app.get('/health', (req, res) => res.json({ status: 'ok' }));
