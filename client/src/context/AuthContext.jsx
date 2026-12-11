@@ -56,9 +56,22 @@ export const AuthProvider = ({ children }) => {
 
     useEffect(() => {
         const token = localStorage.getItem('accessToken');
-        if (token) {
-            const storedUser = JSON.parse(localStorage.getItem('user'));
-            setUser(storedUser);
+        const rawUser = localStorage.getItem('user');
+
+        if (token && rawUser) {
+            try {
+                const storedUser = JSON.parse(rawUser);
+                if (storedUser && typeof storedUser === 'object') {
+                    setUser(storedUser);
+                } else {
+                    throw new Error('Invalid stored user');
+                }
+            } catch {
+                // Corrupted storage — clear it instead of crashing the app.
+                localStorage.removeItem('accessToken');
+                localStorage.removeItem('refreshToken');
+                localStorage.removeItem('user');
+            }
         }
         setLoading(false);
     }, []);

@@ -10,6 +10,9 @@ coverage
 build
 dist
 
+# Runtime data (contains user documents — never commit)
+server/data/
+
 # Misc
 .DS_Store
 .env

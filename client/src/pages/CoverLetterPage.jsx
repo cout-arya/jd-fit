@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 // eslint-disable-next-line no-unused-vars
 import { motion } from 'framer-motion';
 import { FileSignature, Download, RefreshCw, Loader2, Send, FileText } from 'lucide-react';
@@ -26,6 +26,27 @@ export default function CoverLetterPage() {
     const [generated, setGenerated] = useState(false);
     const [error, setError] = useState(null);
     const abortRef = useRef(null);
+
+    // Restore a previously generated cover letter for this session.
+    useEffect(() => {
+        if (!sessionId || !isReady) return undefined;
+        let cancelled = false;
+
+        // Reset when switching sessions before loading the saved draft.
+        setCoverLetter('');
+        setGenerated(false);
+
+        api.get(`/api/analyze/cached/${sessionId}`)
+            .then(({ data }) => {
+                if (!cancelled && data.coverLetter) {
+                    setCoverLetter(data.coverLetter);
+                    setGenerated(true);
+                }
+            })
+            .catch(() => { /* non-fatal — the user can still generate */ });
+
+        return () => { cancelled = true; };
+    }, [sessionId, isReady, api]);
 
     const handleGenerate = async () => {
         if (!sessionId || !isReady) return;

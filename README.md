@@ -6,7 +6,7 @@
 ![SmartMatch AI](https://img.shields.io/badge/Status-Production%20Ready-success)
 ![Version](https://img.shields.io/badge/Version-3.0-blue)
 ![Stack](https://img.shields.io/badge/Stack-MERN-informational)
-![AI](https://img.shields.io/badge/AI-RAG%20%2B%20Llama%203.3-orange)
+![AI](https://img.shields.io/badge/AI-RAG%20%2B%20Gemini%202.5%20Flash-orange)
 
 A production-ready, RAG-powered web application that intelligently analyzes resumes against job descriptions, providing **multi-dimensional ATS compatibility scores**, **skill gap analysis**, **tailored interview preparation**, and **contextual Q&A insights** through natural language queries.
 
@@ -30,10 +30,10 @@ A production-ready, RAG-powered web application that intelligently analyzes resu
 
 - **Frontend:** React 19, Vite, Tailwind CSS, Framer Motion, Lucide React, Axios
 - **Backend:** Node.js 20, Express 5, Mongoose 9, JWT, PDFKit, Multer
-- **AI / LLM Layer:** OpenRouter API (`meta-llama/llama-3.3-70b-instruct`)
-- **Vector Search:** Cosine Similarity via Custom Embedding Store (`openai/text-embedding-3-small` equivalent logic)
+- **AI / LLM Layer:** OpenRouter API (`google/gemini-2.5-flash`)
+- **Vector Search:** Cosine Similarity via Custom Embedding Store (`openai/text-embedding-3-small`)
 - **Database:** MongoDB Atlas / Local MongoDB
-- **Testing:** Jest, Supertest, MongoDB Memory Server (24/24 passing suites)
+- **Testing:** Jest, Supertest, MongoDB Memory Server (6 suites / 47 tests passing)
 - **DevOps:** Docker, Docker Compose, GitHub Actions (CI/CD)
 
 ---
@@ -60,16 +60,24 @@ npm install
 ```
 
 ### 2. Environment Variables
-Create `server/.env`:
+Copy the templates and fill in your values:
+```bash
+cp server/.env.example server/.env
+cp .env.example .env          # only needed for docker-compose
+```
+`server/.env`:
 ```env
 PORT=4000
 OPENROUTER_API_KEY=your_openrouter_key
 MONGO_URI=mongodb://localhost:27017/resume-analyzer
+REDIS_URL=redis://localhost:6379
 APP_URL=http://localhost:4000
 JWT_SECRET=your_jwt_secret
 JWT_REFRESH_SECRET=your_refresh_secret
+GOOGLE_CLIENT_ID=your_google_client_id
 ALLOWED_ORIGINS=http://localhost:5173,http://localhost:3000,http://localhost:3005
 ```
+Redis is optional — the API automatically falls back to in-memory caches and rate limits if it is unreachable.
 
 ### 3. Run Locally
 **Terminal 1 (Backend):**

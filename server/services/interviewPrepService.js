@@ -1,4 +1,5 @@
 const axios = require('axios');
+const { LIMITS, clampText } = require('../utils/llmInput');
 
 /**
  * Interview Preparation Service
@@ -41,7 +42,7 @@ Respond ONLY in this JSON format, no markdown, no explanations:
                     },
                     {
                         role: 'user',
-                        content: `Resume:\n${resumeText}\n\nJob Description:\n${jdText}\n\nGenerate 8 interview questions.`
+                        content: `Resume:\n${clampText(resumeText, LIMITS.resume)}\n\nJob Description:\n${clampText(jdText, LIMITS.jd)}\n\nGenerate 8 interview questions.`
                     }
                 ],
                 temperature: 0.4

@@ -1,4 +1,5 @@
 const axios = require('axios');
+const { LIMITS, clampText } = require('../utils/llmInput');
 
 /**
  * Skill Gap Analysis Service
@@ -33,7 +34,7 @@ NEVER include PDF metadata, font names (Helvetica, Courier, Times-Roman), encodi
                         content: `Extract all technical skills, tools, frameworks, programming languages, soft skills, and domain expertise from this ${docType === 'jd' ? 'job description' : 'resume'}. Return a JSON array of strings.
 
 Text:
-${text}`
+${clampText(text, docType === 'jd' ? LIMITS.jd : LIMITS.resume)}`
                     }
                 ],
                 temperature: 0.1
@@ -49,10 +50,11 @@ ${text}`
 
         const content = response.data.choices[0].message.content.trim();
         const jsonStr = content.replace(/```json\n?/g, '').replace(/```\n?/g, '').trim();
-        return JSON.parse(jsonStr);
+        const parsed = JSON.parse(jsonStr);
+        return Array.isArray(parsed) ? filterGarbageSkills(parsed) : [];
     } catch (error) {
         console.error(`Skill extraction error (${docType}):`, error.message);
-        return fallbackSkillExtraction(text);
+        return filterGarbageSkills(fallbackSkillExtraction(text));
     }
 }
 
@@ -262,8 +264,12 @@ async function analyzeSkillGap(resumeText, jdText) {
         extractSkills(resumeText, 'resume')
     ]);
 
+    // Keep the comparison prompt bounded regardless of document length.
+    const boundedJdSkills = jdSkills.slice(0, 80);
+    const boundedResumeSkills = resumeSkills.slice(0, 120);
+
     // Step 2: Categorize skills
-    const categorized = await categorizeSkills(jdSkills, resumeSkills);
+    const categorized = await categorizeSkills(boundedJdSkills, boundedResumeSkills);
 
     // Step 3: Generate suggestions for missing skills
     const missingWithSuggestions = await generateSuggestions(categorized.missing || []);

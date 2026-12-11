@@ -1,9 +1,11 @@
 import React, { useState } from 'react';
 import { useDropzone } from 'react-dropzone';
-import { Upload, FileText, CheckCircle, AlertCircle } from 'lucide-react';
+import { Upload, CheckCircle, AlertCircle } from 'lucide-react';
 import clsx from 'clsx';
 
-const UploadZone = ({ onUpload, type, label, acceptedFile }) => {
+const MAX_FILE_SIZE = 5 * 1024 * 1024; // 5 MB — matches the server limit
+
+const UploadZone = ({ onUpload, label, acceptedFile }) => {
     const [error, setError] = useState(null);
 
     const onDrop = async (acceptedFiles) => {
@@ -12,12 +14,8 @@ const UploadZone = ({ onUpload, type, label, acceptedFile }) => {
 
         setError(null);
 
-        const formData = new FormData();
-        formData.append('file', file);
-        formData.append('type', type);
-
         try {
-            onUpload(file);
+            await onUpload(file);
         } catch {
             setError('Upload failed');
         }
@@ -29,7 +27,9 @@ const UploadZone = ({ onUpload, type, label, acceptedFile }) => {
             'application/pdf': ['.pdf'],
             'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['.docx']
         },
-        maxFiles: 1
+        maxFiles: 1,
+        maxSize: MAX_FILE_SIZE,
+        onDropRejected: () => setError('File too large (max 5 MB) or unsupported format')
     });
 
     return (

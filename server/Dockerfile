@@ -7,8 +7,8 @@ RUN npm ci --only=production
 
 COPY . .
 
-# Ensure data directory exists for vector store
-RUN mkdir -p data/vectors
+# Ensure data directory exists for the runtime vector store
+RUN mkdir -p data
 
 EXPOSE 5000
 

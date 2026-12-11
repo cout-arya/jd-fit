@@ -26,11 +26,14 @@ const InterviewPrepPage = () => {
     const [expandedIdx, setExpandedIdx] = useState(null);
     const [downloading, setDownloading] = useState(false);
 
+    const questions = interviewData?.questions || [];
+
     const handleGenerate = async () => {
         setLoading(true);
         setError(null);
         try {
-            await runInterviewPrep();
+            // Pass forceRefresh on "Regenerate" so the server bypasses its cache.
+            await runInterviewPrep(questions.length > 0);
         } catch {
             setError('Failed to generate questions. Please try again.');
         } finally {
@@ -66,8 +69,6 @@ const InterviewPrepPage = () => {
             </div>
         );
     }
-
-    const questions = interviewData?.questions || [];
 
     return (
         <div className="max-w-3xl mx-auto space-y-8">

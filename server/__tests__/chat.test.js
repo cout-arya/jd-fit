@@ -76,6 +76,23 @@ describe('GET /api/sessions', () => {
     });
 });
 
+describe('DELETE /api/chat/:sessionId', () => {
+    it('should reject request without auth (401)', async () => {
+        const res = await request(app)
+            .delete('/api/chat/some-session');
+
+        expect(res.status).toBe(401);
+    });
+
+    it('should return 404 for non-existent session', async () => {
+        const res = await request(app)
+            .delete('/api/chat/non-existent')
+            .set('Authorization', `Bearer ${token}`);
+
+        expect(res.status).toBe(404);
+    });
+});
+
 describe('DELETE /api/sessions/:sessionId', () => {
     it('should reject request without auth (401)', async () => {
         const res = await request(app)

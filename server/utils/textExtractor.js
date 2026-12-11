@@ -101,18 +101,32 @@ function sanitizePdfText(text) {
         // Remove WinAnsiEncoding and similar
         .replace(/\b\w*Encoding\b/gi, '');
 
-    // Split into words and filter out any remaining garbage
-    const words = cleaned.split(/\s+/);
-    const filteredWords = words.filter(word => {
-        const lower = word.toLowerCase().replace(/[^a-z0-9]/g, '');
-        if (!lower || lower.length < 2) return false;
-        if (PDF_GARBAGE_TOKENS.has(lower)) return false;
-        // Filter out hex-like strings (e.g., "a3f2b1")
-        if (/^[0-9a-f]{6,}$/i.test(word)) return false;
-        return true;
-    });
+    // Filter garbage token-by-token, but preserve line breaks so downstream
+    // features (bullet detection, per-line suggestions, RAG chunking) still work.
+    const cleanedLines = cleaned.split(/\r?\n/);
+    const filteredLines = cleanedLines
+        .map(line => line
+            .split(/\s+/)
+            .filter(isMeaningfulWord)
+            .join(' ')
+            .trim())
+        .filter(line => line.length > 0);
 
-    return filteredWords.join(' ');
+    return filteredLines.join('\n');
+}
+
+/**
+ * Return false for PDF artefacts, encoding names, font names and hex noise.
+ * @param {string} word
+ * @returns {boolean}
+ */
+function isMeaningfulWord(word) {
+    const lower = word.toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (!lower || lower.length < 2) return false;
+    if (PDF_GARBAGE_TOKENS.has(lower)) return false;
+    // Filter out hex-like strings (e.g., "a3f2b1")
+    if (/^[0-9a-f]{6,}$/i.test(word)) return false;
+    return true;
 }
 
 /**

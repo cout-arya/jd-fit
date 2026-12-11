@@ -48,6 +48,8 @@ userSchema.pre('save', async function () {
 
 // Method to compare password
 userSchema.methods.comparePassword = async function (candidatePassword) {
+    // OAuth-only accounts have no local password hash.
+    if (!this.password) return false;
     return bcrypt.compare(candidatePassword, this.password);
 };
 

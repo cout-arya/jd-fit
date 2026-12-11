@@ -40,7 +40,7 @@ const ChatInterface = ({ sessionId, isReady }) => {
 
     const handleSend = async (question) => {
         const userMsg = typeof question === 'string' ? question : input;
-        if (!userMsg.trim() || !sessionId || !isReady) return;
+        if (!userMsg.trim() || !sessionId || !isReady || loading) return;
 
         setInput('');
         setMessages(prev => [...prev, { role: 'user', content: userMsg }]);
@@ -82,7 +82,14 @@ const ChatInterface = ({ sessionId, isReady }) => {
         handleSend(question);
     };
 
-    const clearConversation = () => {
+    const clearConversation = async () => {
+        // Persist the clear so a reload doesn't restore the old thread.
+        try {
+            if (sessionId) await api.delete(`/api/chat/${sessionId}`);
+        } catch (error) {
+            console.error('Failed to clear server conversation:', error);
+        }
+
         setConversationHistory([]);
         setMessages([
             { role: 'system', content: 'Upload your Resume and Job Description to start analyzing!' },

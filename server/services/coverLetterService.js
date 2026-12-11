@@ -1,5 +1,6 @@
 const axios = require('axios');
 const PDFDocument = require('pdfkit');
+const { LIMITS, clampText } = require('../utils/llmInput');
 
 /**
  * Cover Letter Service
@@ -22,14 +23,14 @@ function buildPrompt(resumeText, jobDescription, companyName, jobTitle, tone, pe
     return `You are a professional career coach and expert writer crafting a cover letter.
 
 CANDIDATE RESUME:
-${resumeText}
+${clampText(resumeText, LIMITS.resume)}
 
 JOB DESCRIPTION:
-${jobDescription}
+${clampText(jobDescription, LIMITS.jd)}
 
 COMPANY: ${companyName || 'the hiring company'}
 ROLE: ${jobTitle || 'the advertised position'}
-PERSONAL NOTES FROM CANDIDATE: ${personalNotes || 'None provided'}
+PERSONAL NOTES FROM CANDIDATE: ${clampText(personalNotes, LIMITS.personalNotes) || 'None provided'}
 
 TONE INSTRUCTION:
 ${toneInstruction}

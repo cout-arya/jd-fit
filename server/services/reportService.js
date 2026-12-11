@@ -78,13 +78,15 @@ function generateReport(data) {
 
         doc.moveDown(0.5);
 
-        // Breakdown
+        // Breakdown — weights must match atsScoringService (25/30/20/15/10)
         if (data.atsScore.breakdown) {
             const bd = data.atsScore.breakdown;
             doc.fontSize(10).fillColor(COLORS.bodyText);
-            doc.text(`Keyword Match:         ${bd.keywordMatch || 0} / 30`);
-            doc.text(`Semantic Similarity:   ${bd.semanticSimilarity || 0} / 50`);
-            doc.text(`Formatting:            ${bd.formatting || 0} / 20`);
+            doc.text(`Keyword Match:         ${bd.keywordMatch || 0} / 25`);
+            doc.text(`Semantic Alignment:    ${bd.semanticAlignment || 0} / 30`);
+            doc.text(`Experience Relevance:  ${bd.experienceRelevance || 0} / 20`);
+            doc.text(`Formatting:            ${bd.formatting || 0} / 15`);
+            doc.text(`Quantifiable Impact:   ${bd.quantifiableImpact || 0} / 10`);
         }
 
         doc.moveDown(0.5);

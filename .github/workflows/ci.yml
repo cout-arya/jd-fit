@@ -30,10 +30,6 @@ jobs:
       
     - name: Run Tests
       working-directory: ./server
-      run: npm test
-      
-    - name: Run Tests with Coverage
-      working-directory: ./server
       run: npm run test:coverage
 
   # ─── Frontend: Lint + Build ───────────────────────────────────────────

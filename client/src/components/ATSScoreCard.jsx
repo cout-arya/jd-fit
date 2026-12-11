@@ -43,7 +43,8 @@ const ATSScoreCard = ({ data, loading }) => {
 
     if (!data) return null;
 
-    const { score, breakdown, summary, details } = data;
+    const { score, summary, details } = data;
+    const breakdown = data.breakdown || {};
 
     // Color based on score
     const getScoreColor = (s) => {
@@ -62,7 +63,7 @@ const ATSScoreCard = ({ data, loading }) => {
     const breakdownItems = [
         {
             label: 'Keyword Match',
-            score: breakdown.keywordMatch,
+            score: breakdown.keywordMatch || 0,
             max: 25,
             icon: <Target size={16} strokeWidth={3} />,
             color: 'bg-lime-400',
@@ -86,7 +87,7 @@ const ATSScoreCard = ({ data, loading }) => {
         },
         {
             label: 'Formatting',
-            score: breakdown.formatting,
+            score: breakdown.formatting || 0,
             max: 15,
             icon: <FileCheck size={16} strokeWidth={3} />,
             color: 'bg-teal-400',

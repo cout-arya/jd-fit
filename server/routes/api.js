@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const multer = require('multer');
-const { uploadHandler, chatHandler, listSessions, deleteSession } = require('../controllers/analyzeController');
+const { uploadHandler, chatHandler, clearChat, listSessions, deleteSession } = require('../controllers/analyzeController');
 const authMiddleware = require('../middleware/authMiddleware');
 
 // Configure multer for memory storage
@@ -19,6 +19,7 @@ router.post('/upload', upload.single('file'), uploadHandler);
 
 // RAG Q&A chat
 router.post('/chat', chatHandler);
+router.delete('/chat/:sessionId', clearChat);
 
 // Session management
 router.get('/sessions', listSessions);

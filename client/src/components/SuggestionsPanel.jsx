@@ -37,14 +37,6 @@ const SuggestionsPanel = React.memo(function SuggestionsPanel() {
         setError(null);
 
         try {
-            // Get texts from session — we need resume + JD text
-
-
-            // We need resumeText and jdText — fetch from session files
-            const sessionsRes = await api.get('/api/sessions');
-            const session = sessionsRes.data.find(s => s.sessionId === sessionId);
-            if (!session) throw new Error('Session not found');
-
             // Use ATS/SkillGap data for matched/missing skills
             const matchedSkills = [];
             const missingSkills = [];

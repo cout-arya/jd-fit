@@ -5,7 +5,8 @@ const axios = require('axios');
 const Session = require('../models/Session');
 const { getSessionCache, setSessionCache, invalidateSessionCache } = require('../utils/sessionCache');
 const { invalidateAnalysisCache } = require('../utils/analysisCache');
-const { getChatHistory, setChatHistory } = require('../utils/chatCache');
+const { getChatHistory, setChatHistory, invalidateChatHistory } = require('../utils/chatCache');
+const { LIMITS, clampText } = require('../utils/llmInput');
 
 // ─── Session Helpers ─────────────────────────────────────────────────────────
 
@@ -72,9 +73,17 @@ exports.uploadHandler = async (req, res) => {
             return res.status(400).json({ error: 'No file uploaded' });
         }
 
+        // Validate the document type before doing any expensive work.
+        const type = req.body.type;
+        if (!['resume', 'jd'].includes(type)) {
+            return res.status(400).json({ error: "Document type must be 'resume' or 'jd'" });
+        }
+
         // Extract text from file
         const text = await extractText(file.buffer, file.mimetype);
-        const type = req.body.type || 'unknown';
+        if (!text || text.trim().length < 20) {
+            return res.status(400).json({ error: 'No readable text found in this file' });
+        }
 
         // Add to vector store
         const docId = uuidv4();
@@ -99,19 +108,36 @@ exports.uploadHandler = async (req, res) => {
             }
 
             if (existing) {
-                // Push file to existing session + invalidate cached analysis
+                // Replace any previous file of the same type instead of
+                // appending duplicates, and drop its old vectors.
+                const replacedDocIds = existing.files
+                    .filter(f => f.type === type)
+                    .map(f => f.docId)
+                    .filter(Boolean);
+
+                existing.files = existing.files.filter(f => f.type !== type);
                 existing.files.push(fileInfo);
+
+                // All derived data is now stale.
                 existing.cachedAtsData = null;
                 existing.cachedSkillGapData = null;
                 existing.cachedInterviewData = null;
+                existing.suggestions = [];
+                existing.coverLetter = null;
+                existing.conversationHistory = [];
                 existing.lastActiveAt = new Date();
                 await existing.save();
 
-                // Invalidate Redis caches: session metadata + all analysis results
+                // Invalidate Redis caches: session metadata, analysis results, chat
                 await Promise.all([
                     invalidateSessionCache(currentSessionId),
                     invalidateAnalysisCache(currentSessionId),
+                    invalidateChatHistory(currentSessionId),
                 ]);
+
+                if (replacedDocIds.length > 0) {
+                    vectorStore.removeDocuments(replacedDocIds);
+                }
             } else {
                 // sessionId provided but not found — create new
                 const newSession = await Session.create({
@@ -149,7 +175,12 @@ exports.uploadHandler = async (req, res) => {
 
     } catch (error) {
         console.error('Upload error:', error);
-        res.status(500).json({ error: 'Failed to process file', detail: error.message });
+        const isClientError = /Unsupported file type|Failed to extract text|No readable text|Invalid PDF/i.test(error.message);
+        res.status(isClientError ? 400 : 500).json({
+            error: isClientError
+                ? 'Could not read this file. Please upload a valid PDF, DOCX or TXT document.'
+                : 'Failed to process file',
+        });
     }
 };
 
@@ -157,11 +188,15 @@ exports.uploadHandler = async (req, res) => {
 
 exports.chatHandler = async (req, res) => {
     try {
-        const { sessionId, question, conversationHistory: incomingHistory } = req.body;
+        const { sessionId, conversationHistory: incomingHistory } = req.body;
         const userId = req.user.id;
+        const question = clampText(req.body.question, LIMITS.question).trim();
 
         if (!sessionId) {
             return res.status(400).json({ error: 'Session ID is required' });
+        }
+        if (!question) {
+            return res.status(400).json({ error: 'Question is required' });
         }
 
         const session = await getSession(sessionId, userId);
@@ -194,8 +229,20 @@ Instructions:
 - Cite specific details from the context.
 - If information is missing, state that clearly.`;
 
-        // Use incoming conversation history (cap at last 10 turns = 20 messages)
-        let history = Array.isArray(incomingHistory) ? incomingHistory : [];
+        // Use incoming conversation history (cap at last 10 turns = 20 messages).
+        // Only allow real chat roles — never trust a client-supplied 'system' role.
+        let history = Array.isArray(incomingHistory)
+            ? incomingHistory
+                .filter(message =>
+                    message &&
+                    ['user', 'assistant'].includes(message.role) &&
+                    typeof message.content === 'string')
+                .map(message => ({
+                    role: message.role,
+                    content: clampText(message.content, LIMITS.historyMessage),
+                }))
+            : [];
+
         if (history.length > 20) {
             history = history.slice(history.length - 20);
         }
@@ -312,18 +359,49 @@ exports.deleteSession = async (req, res) => {
             return res.status(403).json({ error: 'Access denied' });
         }
 
+        const docIds = session.files.map(f => f.docId).filter(Boolean);
+
         await Session.deleteOne({ sessionId });
 
-        // Clean up Redis keys for this session
+        // Clean up vector chunks and all Redis keys for this session.
+        vectorStore.removeDocuments(docIds);
         await Promise.all([
             invalidateSessionCache(sessionId),
             invalidateAnalysisCache(sessionId),
+            invalidateChatHistory(sessionId),
         ]);
 
         res.json({ success: true, message: 'Session deleted' });
     } catch (error) {
         console.error('Delete session error:', error);
         res.status(500).json({ error: 'Failed to delete session' });
+    }
+};
+
+/**
+ * Clear the persisted conversation history for a session.
+ * Deletes both the MongoDB copy and the Redis cache.
+ */
+exports.clearChat = async (req, res) => {
+    try {
+        const userId = req.user.id;
+        const { sessionId } = req.params;
+
+        const session = await getSession(sessionId, userId);
+        if (!session) {
+            return res.status(404).json({ error: 'Session not found or access denied' });
+        }
+
+        await Session.updateOne(
+            { _id: session._id },
+            { $set: { conversationHistory: [], lastActiveAt: new Date() } }
+        );
+        await invalidateChatHistory(sessionId);
+
+        res.json({ success: true, message: 'Conversation cleared' });
+    } catch (error) {
+        console.error('Clear chat error:', error);
+        res.status(500).json({ error: 'Failed to clear conversation' });
     }
 };
 

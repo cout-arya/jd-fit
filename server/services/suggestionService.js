@@ -1,5 +1,6 @@
 const axios = require('axios');
 const { v4: uuidv4 } = require('uuid');
+const { LIMITS, clampText } = require('../utils/llmInput');
 
 /**
  * Resume Bullet Suggestion Service
@@ -81,13 +82,13 @@ async function generateSuggestions(resumeText, jobDescription, matchedSkills = [
 TASK: Analyze the resume bullet points below and generate improvement suggestions specifically tailored to the provided job description.
 
 RESUME TEXT:
-${resumeText}
+${clampText(resumeText, LIMITS.resume)}
 
 JOB DESCRIPTION:
-${jobDescription}
+${clampText(jobDescription, LIMITS.jd)}
 
-ALREADY MATCHED SKILLS (do not focus on these): ${matchedSkills.join(', ')}
-MISSING/WEAK SKILLS (prioritize gaps): ${missingSkills.join(', ')}
+ALREADY MATCHED SKILLS (do not focus on these): ${matchedSkills.slice(0, 50).join(', ')}
+MISSING/WEAK SKILLS (prioritize gaps): ${missingSkills.slice(0, 50).join(', ')}
 
 INSTRUCTIONS:
 1. Identify the 5–8 weakest resume bullet points relative to this specific JD.

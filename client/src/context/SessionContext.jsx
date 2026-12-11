@@ -33,6 +33,8 @@ export const SessionProvider = ({ children }) => {
 
     // Track whether we've already loaded cached data for the current session
     const cachedSessionRef = useRef(null);
+    // Prevent duplicate LLM calls from StrictMode remounts / overlapping pages
+    const analysisInFlightRef = useRef(false);
 
     /**
      * Handle 401 errors by forcing re-login
@@ -192,7 +194,6 @@ export const SessionProvider = ({ children }) => {
                 setSkillGapData(null);
                 setInterviewData(null);
                 setSuggestionsData(null);
-                setSuggestionsData(null);
                 setAnalysisError(null);
                 setConversationHistory([]);
                 setChatMessages([
@@ -213,16 +214,20 @@ export const SessionProvider = ({ children }) => {
         }
     };
 
-    const runAnalysis = async () => {
+    const runAnalysis = useCallback(async (forceRefresh = false) => {
         if (!sessionId) return;
-        // Don't re-run if we already have data
-        if (atsData && skillGapData) return;
+        // Already running elsewhere (e.g. StrictMode double effect)
+        if (analysisInFlightRef.current) return;
+        // Don't re-run if we already have data, unless explicitly refreshing
+        if (!forceRefresh && atsData && skillGapData) return;
+
+        analysisInFlightRef.current = true;
         setAnalyzing(true);
         setAnalysisError(null);
         try {
             const [atsRes, skillGapRes] = await Promise.all([
-                api.post('/api/analyze/score', { sessionId }),
-                api.post('/api/analyze/skills', { sessionId })
+                api.post('/api/analyze/score', { sessionId, forceRefresh }),
+                api.post('/api/analyze/skills', { sessionId, forceRefresh })
             ]);
 
             setAtsData(atsRes.data);
@@ -233,21 +238,22 @@ export const SessionProvider = ({ children }) => {
                 setAnalysisError('Analysis failed. Please try again.');
             }
         } finally {
+            analysisInFlightRef.current = false;
             setAnalyzing(false);
         }
-    };
+    }, [sessionId, atsData, skillGapData, api]);
 
-    const runInterviewPrep = async () => {
+    const runInterviewPrep = useCallback(async (forceRefresh = false) => {
         if (!sessionId) return;
         try {
-            const res = await api.post('/api/analyze/interview-prep', { sessionId });
+            const res = await api.post('/api/analyze/interview-prep', { sessionId, forceRefresh });
             setInterviewData(res.data);
             return res.data;
         } catch (error) {
             console.error('Interview prep failed', error);
             throw error;
         }
-    };
+    }, [sessionId, api]);
 
     const downloadReport = async () => {
         try {

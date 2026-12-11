@@ -64,21 +64,54 @@ class VectorStore {
         return docEntry;
     }
 
+    /**
+     * Split long text into retrieval chunks.
+     * Paragraphs are kept together when possible; oversized paragraphs
+     * (common for PDFs that were extracted as a single block) are split by
+     * words so no chunk exceeds `maxChars`.
+     */
     chunkText(text, maxChars = 500) {
-        const paragraphs = text.split(/\n\n+/);
+        const paragraphs = String(text || '')
+            .split(/\n\n+/)
+            .map(paragraph => paragraph.trim())
+            .filter(Boolean);
+
         const chunks = [];
         let currentChunk = '';
 
-        for (const para of paragraphs) {
-            if ((currentChunk + para).length > maxChars && currentChunk) {
-                chunks.push(currentChunk.trim());
-                currentChunk = para;
-            } else {
-                currentChunk += (currentChunk ? '\n\n' : '') + para;
+        const flush = () => {
+            if (currentChunk.trim()) chunks.push(currentChunk.trim());
+            currentChunk = '';
+        };
+
+        for (const paragraph of paragraphs) {
+            const pieces = splitLongParagraph(paragraph, maxChars);
+            for (const piece of pieces) {
+                const extraSeparator = currentChunk ? 2 : 0;
+                if (currentChunk && currentChunk.length + extraSeparator + piece.length > maxChars) {
+                    flush();
+                }
+                currentChunk += (currentChunk ? '\n\n' : '') + piece;
             }
         }
-        if (currentChunk) chunks.push(currentChunk.trim());
-        return chunks;
+        flush();
+
+        return chunks.length > 0 ? chunks : [String(text || '')];
+    }
+
+    /**
+     * Remove a document (and all of its chunks) from the store.
+     * Used when a session is deleted or a file of the same type is replaced.
+     * @param {string[]} docIds
+     */
+    removeDocuments(docIds = []) {
+        if (!Array.isArray(docIds) || docIds.length === 0) return 0;
+        const idSet = new Set(docIds);
+        const before = this.vectors.length;
+        this.vectors = this.vectors.filter(doc => !idSet.has(doc.documentId));
+        const removed = before - this.vectors.length;
+        if (removed > 0) this.saveVectors();
+        return removed;
     }
 
     async getEmbeddings(texts) {
@@ -150,6 +183,29 @@ class VectorStore {
         if (magA === 0 || magB === 0) return 0;
         return dotProduct / (magA * magB);
     }
+}
+
+/**
+ * Split a paragraph into word-aligned pieces no longer than `maxChars`.
+ */
+function splitLongParagraph(paragraph, maxChars) {
+    if (paragraph.length <= maxChars) return [paragraph];
+
+    const words = paragraph.split(/\s+/);
+    const pieces = [];
+    let current = '';
+
+    for (const word of words) {
+        const candidate = current ? `${current} ${word}` : word;
+        if (candidate.length > maxChars && current) {
+            pieces.push(current);
+            current = word;
+        } else {
+            current = candidate;
+        }
+    }
+    if (current) pieces.push(current);
+    return pieces;
 }
 
 module.exports = new VectorStore();

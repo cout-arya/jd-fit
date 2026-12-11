@@ -33,39 +33,53 @@ exports.generateHandler = async (req, res) => {
         res.setHeader('Cache-Control', 'no-cache');
         res.setHeader('Connection', 'keep-alive');
         res.setHeader('X-Accel-Buffering', 'no');
+        if (typeof res.flushHeaders === 'function') res.flushHeaders();
 
         let fullText = '';
+        let sseBuffer = '';
+        let closed = false;
+
+        const send = (payload) => {
+            if (closed || res.writableEnded) return;
+            res.write(`data: ${JSON.stringify(payload)}\n\n`);
+        };
+
+        /**
+         * Parse one complete SSE line. A network chunk can end in the middle
+         * of a JSON line, so callers must only pass whole lines.
+         */
+        const processLine = (line) => {
+            if (!line.startsWith('data: ')) return;
+            const data = line.slice(6).trim();
+            if (!data || data === '[DONE]') return;
+
+            try {
+                const parsed = JSON.parse(data);
+                const content = parsed.choices?.[0]?.delta?.content;
+                if (content) {
+                    fullText += content;
+                    send({ content });
+                }
+            } catch {
+                // Ignore keep-alives / provider-specific events
+            }
+        };
 
         const streamResponse = await generateCoverLetterStream(
             resumeText, jobDescription, companyName, jobTitle, selectedTone, personalNotes
         );
 
         streamResponse.data.on('data', (chunk) => {
-            const lines = chunk.toString().split('\n').filter(l => l.trim() !== '');
-
-            for (const line of lines) {
-                if (line.startsWith('data: ')) {
-                    const data = line.slice(6);
-                    if (data === '[DONE]') {
-                        res.write(`data: [DONE]\n\n`);
-                        return;
-                    }
-
-                    try {
-                        const parsed = JSON.parse(data);
-                        const content = parsed.choices?.[0]?.delta?.content;
-                        if (content) {
-                            fullText += content;
-                            res.write(`data: ${JSON.stringify({ content })}\n\n`);
-                        }
-                    } catch {
-                        // Skip unparseable chunks
-                    }
-                }
-            }
+            sseBuffer += chunk.toString();
+            const lines = sseBuffer.split('\n');
+            // Keep the final (possibly partial) line for the next chunk.
+            sseBuffer = lines.pop() || '';
+            lines.forEach(processLine);
         });
 
         streamResponse.data.on('end', async () => {
+            if (sseBuffer.trim()) processLine(sseBuffer.trim());
+
             // Persist to session
             try {
                 await Session.updateOne(
@@ -75,17 +89,24 @@ exports.generateHandler = async (req, res) => {
             } catch (err) {
                 console.error('[CoverLetter] MongoDB save error:', err);
             }
-            res.end();
+
+            if (!res.writableEnded) {
+                res.write('data: [DONE]\n\n');
+                res.end();
+            }
+            closed = true;
         });
 
         streamResponse.data.on('error', (err) => {
             console.error('Stream error:', err);
-            res.write(`data: ${JSON.stringify({ error: 'Stream interrupted' })}\n\n`);
-            res.end();
+            send({ error: 'Stream interrupted' });
+            closed = true;
+            if (!res.writableEnded) res.end();
         });
 
         // Handle client disconnect
         req.on('close', () => {
+            closed = true;
             streamResponse.data.destroy();
         });
 
@@ -95,8 +116,10 @@ exports.generateHandler = async (req, res) => {
         if (!res.headersSent) {
             res.status(500).json({ error: 'Failed to generate cover letter' });
         } else {
-            res.write(`data: ${JSON.stringify({ error: 'Generation failed' })}\n\n`);
-            res.end();
+            if (!res.writableEnded) {
+                res.write(`data: ${JSON.stringify({ error: 'Generation failed' })}\n\n`);
+                res.end();
+            }
         }
     }
 };
@@ -115,8 +138,13 @@ exports.downloadPDFHandler = async (req, res) => {
 
         const doc = generateCoverLetterPDF(text, { companyName, jobTitle, tone });
 
+        const safeCompany = String(companyName || 'draft')
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '-')
+            .replace(/^-+|-+$/g, '') || 'draft';
+
         res.setHeader('Content-Type', 'application/pdf');
-        res.setHeader('Content-Disposition', `attachment; filename="cover-letter-${(companyName || 'draft').toLowerCase().replace(/\s+/g, '-')}.pdf"`);
+        res.setHeader('Content-Disposition', `attachment; filename="cover-letter-${safeCompany}.pdf"`);
 
         doc.pipe(res);
 

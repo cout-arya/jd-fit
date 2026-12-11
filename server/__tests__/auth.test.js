@@ -57,7 +57,8 @@ describe('POST /api/auth/register', () => {
             .post('/api/auth/register')
             .send({ email: 'no@pass.com' });
 
-        expect(res.status).toBe(500);
+        expect(res.status).toBe(400);
+        expect(res.body.error).toMatch(/required/i);
     });
 });
 

@@ -62,6 +62,7 @@ router.get('/cached/:sessionId', async (req, res) => {
                     content: h.content
                 })),
                 suggestionsData: session.suggestions && session.suggestions.length > 0 ? { suggestions: session.suggestions } : null,
+                coverLetter: session.coverLetter || null,
                 resumeText,
                 jdText,
                 source: 'redis',
@@ -89,6 +90,7 @@ router.get('/cached/:sessionId', async (req, res) => {
             skillGapData: session.cachedSkillGapData || null,
             interviewData: session.cachedInterviewData || null,
             suggestionsData: session.suggestions && session.suggestions.length > 0 ? { suggestions: session.suggestions } : null,
+            coverLetter: session.coverLetter || null,
             conversationHistory: (session.conversationHistory || []).map(h => ({
                 role: h.role,
                 content: h.content
@@ -329,11 +331,16 @@ router.post('/suggestions', async (req, res) => {
             return res.status(404).json({ error: 'Session not found or access denied' });
         }
 
+        const sanitizeSkills = (value) => (Array.isArray(value) ? value : [])
+            .filter(skill => typeof skill === 'string' && skill.trim().length > 0)
+            .map(skill => skill.trim().slice(0, 100))
+            .slice(0, 50);
+
         const result = await generateSuggestions(
             resumeText,
             jdText,
-            matchedSkills || [],
-            missingSkills || []
+            sanitizeSkills(matchedSkills),
+            sanitizeSkills(missingSkills)
         );
 
         // Persist suggestions to session

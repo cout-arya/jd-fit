@@ -54,16 +54,32 @@ async function generateTokenPair(user) {
 // Register a new user
 router.post('/register', async (req, res) => {
     try {
-        const { username, email, password } = req.body;
-        
-        let user = await User.findOne({ email });
-        if (user) {
-            return res.status(400).json({ error: 'User already exists' });
+        const username = typeof req.body.username === 'string' ? req.body.username.trim() : '';
+        const email = typeof req.body.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+        const password = typeof req.body.password === 'string' ? req.body.password : '';
+
+        // ── Input validation ────────────────────────────────────────────────
+        if (!username || !email || !password) {
+            return res.status(400).json({ error: 'Username, email and password are required' });
         }
-        
-        user = new User({ username, email, password });
+        if (username.length < 3 || username.length > 30) {
+            return res.status(400).json({ error: 'Username must be between 3 and 30 characters' });
+        }
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+            return res.status(400).json({ error: 'Please provide a valid email address' });
+        }
+        if (password.length < 8) {
+            return res.status(400).json({ error: 'Password must be at least 8 characters' });
+        }
+
+        const existing = await User.findOne({ $or: [{ email }, { username }] });
+        if (existing) {
+            return res.status(400).json({ error: 'User already exists with this email or username' });
+        }
+
+        const user = new User({ username, email, password });
         await user.save();
-        
+
         const { accessToken, refreshToken } = await generateTokenPair(user);
         res.json({
             accessToken,
@@ -79,18 +95,24 @@ router.post('/register', async (req, res) => {
 // Login user
 router.post('/login', async (req, res) => {
     try {
-        const { email, password } = req.body;
-        
+        const email = typeof req.body.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+        const password = typeof req.body.password === 'string' ? req.body.password : '';
+
+        if (!email || !password) {
+            return res.status(400).json({ error: 'Email and password are required' });
+        }
+
         const user = await User.findOne({ email });
         if (!user) {
             return res.status(400).json({ error: 'Invalid credentials' });
         }
-        
-        const isMatch = await user.comparePassword(password);
+
+        // OAuth-only users have no password hash — never call bcrypt with undefined.
+        const isMatch = user.password ? await user.comparePassword(password) : false;
         if (!isMatch) {
             return res.status(400).json({ error: 'Invalid credentials' });
         }
-        
+
         const { accessToken, refreshToken } = await generateTokenPair(user);
         res.json({
             accessToken,
