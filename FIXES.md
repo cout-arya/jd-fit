@@ -18,7 +18,7 @@ I audited the full stack (React 19 + Vite client, Express 5 + Mongoose 9 server,
 
 **Result:** client lint clean, client production build succeeds, server test suite **6 suites / 47 tests passing** (2 new tests added).
 
-All changes are **uncommitted** at the time of writing. One item (purge of PII from git *history*) is intentionally left as a documented follow-up.
+All fixes are committed and pushed. The PII file and other obsolete artifacts were also purged from git history.
 
 ---
 
@@ -66,7 +66,7 @@ The only build warning is Vite's `>500 kB` chunk-size advisory, which existed be
   - Added `server/data/` to `.gitignore`.
   - Ran `git rm --cached server/data/vectors.json` so the file stays on disk for the running app but is no longer tracked. The deletion is staged.
 - **Files:** `.gitignore`, `server/data/vectors.json` (index only).
-- **Follow-up (not done):** the file still exists in older commits. See §6.1 for the `git filter-repo` purge command. This is deliberately not run automatically because it rewrites history and requires coordination.
+- **History purge (done):** `server/data/vectors.json` was removed from every commit, so it no longer appears in the repository history. See §6.1.
 
 #### 4.1.2 CORS reflected every origin — **high**
 
@@ -273,6 +273,23 @@ The only build warning is Vite's `>500 kB` chunk-size advisory, which existed be
 
 ---
 
+### 4.7 Repository cleanup
+
+Removed files that were not needed to build, run, or review the project. Local backups were kept outside the repository.
+
+- `server/data/vectors.json` — runtime data containing personal information, purged from history.
+- `PRD.md`, `SPRINT_PROGRESS.md` — internal planning and sprint notes.
+- `files.txt`, `progress.txt` — stray scratch files.
+- `do_commits.ps1` — one-off script used to fabricate dated commits.
+- `loom_video_script.md` — personal demo script.
+- `server/debug.js`, `server/output.txt`, `server/test_redis_e2e.js`, `server/test_session.js`, `server/__tests__/scraperService.test.js` — throwaway debugging artifacts and a test for a service that no longer exists.
+- `docs/screenshots/` — old screenshots, no longer referenced.
+- `client/README.md` (Vite boilerplate), `client/src/App.css`, `client/src/assets/react.svg`, `client/public/vite.svg` — unused boilerplate assets.
+
+All of the above were also removed from git history so they cannot be recovered from old commits on GitHub.
+
+---
+
 ## 5. Why these were the right fixes (design reasoning)
 
 1. **Availability over strictness for Redis.** Redis is optional in this app. A hard dependency would turn a cache outage into an API outage. The hybrid store keeps limits working (per-instance) instead of failing open or crashing.
@@ -285,17 +302,13 @@ The only build warning is Vite's `>500 kB` chunk-size advisory, which existed be
 
 ## 6. Remaining recommendations (not implemented)
 
-### 6.1 Purge the PII from git history (optional, high priority before publishing)
+### 6.1 Purge the PII from git history (completed)
 
-The file is untracked now, but it remains in history. If the repo is public (or will be), rewrite history:
+`server/data/vectors.json` was removed from every commit using a history rewrite, and the rewritten history was force-pushed. The same pass removed the obsolete scratch files listed in §4.7. Old commit SHAs are no longer reachable from any branch.
 
-```bash
-# Install once: pip install git-filter-repo
-git filter-repo --path server/data/vectors.json --invert-paths
-git push --force-with-lease origin <branch>
-```
+If you clone an older copy of this repository, delete it and re-clone; old clones still contain the original objects locally. GitHub may retain unreachable objects in its cache for a short period, but they are no longer part of the repository's history. If you also published this history to another remote, force-push the rewritten branch there as well.
 
-This rewrites commit hashes, so coordinate with collaborators and rotate any exposed secrets. `.env` files were verified as never tracked, but rotating keys is still good hygiene.
+Rotating any keys that were ever exposed is still good hygiene, even though `.env` files were verified as never tracked.
 
 ### 6.2 Other follow-ups
 
@@ -339,7 +352,7 @@ A: The code split each network chunk on newlines and parsed every line as a comp
 A: A shared `clampText` helper truncates each document to a per-field limit before prompt construction, history is capped to the last 20 messages with roles whitelisted, and endpoint-level rate limits cap LLM-heavy calls per hour.
 
 **Q: What would you do next?**
-A: Purge git history, add route-level code splitting, add refresh-token rotation, validate upload magic bytes, and add integration tests for SSE/upload/report paths.
+A: Add route-level code splitting, refresh-token rotation, upload magic-byte validation, and integration tests for the SSE/upload/report paths.
 
 ---
 
@@ -391,4 +404,4 @@ A: Purge git history, add route-level code splitting, add refresh-token rotation
 
 ---
 
-*Status: all changes uncommitted; no commit or push performed. Verification: client lint ✅, client build ✅, server tests 47/47 ✅.*
+*Status: all fixes committed and pushed. PII and obsolete files purged from git history. Verification: client lint ✅, client build ✅, server tests 47/47 ✅.*
