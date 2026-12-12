@@ -75,9 +75,9 @@ APP_URL=http://localhost:4000
 JWT_SECRET=your_jwt_secret
 JWT_REFRESH_SECRET=your_refresh_secret
 GOOGLE_CLIENT_ID=your_google_client_id
-ALLOWED_ORIGINS=http://localhost:5173,http://localhost:3000,http://localhost:3005
+ALLOWED_ORIGINS=http://localhost:5173,http://localhost:3000,http://localhost:3005,https://resume-analyser-1-hg6s.onrender.com
 ```
-Redis is optional — the API automatically falls back to in-memory caches and rate limits if it is unreachable.
+Redis is optional — the API automatically falls back to in-memory caches and rate limits if it is unreachable. `ALLOWED_ORIGINS` must include every deployed frontend URL, otherwise the browser blocks the API at the CORS preflight.
 
 ### 3. Run Locally
 **Terminal 1 (Backend):**

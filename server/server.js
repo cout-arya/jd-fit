@@ -124,10 +124,18 @@ app.use((req, res, next) => {
 
 // ─── CORS Configuration ─────────────────────────────────────────────────────
 // Only origins listed in ALLOWED_ORIGINS may call the API from a browser.
-const allowedOrigins = (process.env.ALLOWED_ORIGINS ||
-    'http://localhost:5173,http://localhost:3000,http://localhost:3005,http://localhost')
+const DEFAULT_ALLOWED_ORIGINS = [
+    'http://localhost:5173',
+    'http://localhost:3000',
+    'http://localhost:3005',
+    'http://localhost',
+    // Deployed frontend. Override with ALLOWED_ORIGINS in production.
+    'https://resume-analyser-1-hg6s.onrender.com',
+].join(',');
+
+const allowedOrigins = (process.env.ALLOWED_ORIGINS || DEFAULT_ALLOWED_ORIGINS)
     .split(',')
-    .map(origin => origin.trim())
+    .map(origin => origin.trim().replace(/\/+$/, ''))
     .filter(Boolean);
 
 const corsOptions = {

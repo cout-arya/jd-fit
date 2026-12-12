@@ -28,6 +28,8 @@ RUN printf 'server {\n\
     listen 80;\n\
     root /usr/share/nginx/html;\n\
     index index.html;\n\
+    # Required for the Google Identity Services popup to postMessage back.\n\
+    add_header Cross-Origin-Opener-Policy "same-origin-allow-popups" always;\n\
     location / {\n\
         try_files $uri $uri/ /index.html;\n\
     }\n\
