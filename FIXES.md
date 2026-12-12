@@ -286,7 +286,7 @@ Removed files that were not needed to build, run, or review the project. Local b
 - `docs/screenshots/` — old screenshots, no longer referenced.
 - `client/README.md` (Vite boilerplate), `client/src/App.css`, `client/src/assets/react.svg`, `client/public/vite.svg` — unused boilerplate assets.
 
-All of the above were also removed from git history so they cannot be recovered from old commits on GitHub.
+All of the above were also removed from git history so they cannot be recovered from old commits on GitHub. Commit author emails were replaced with GitHub's private noreply address, and the repository's local git config now uses that address for future commits.
 
 ---
 
@@ -304,7 +304,7 @@ All of the above were also removed from git history so they cannot be recovered 
 
 ### 6.1 Purge the PII from git history (completed)
 
-`server/data/vectors.json` was removed from every commit using a history rewrite, and the rewritten history was force-pushed. The same pass removed the obsolete scratch files listed in §4.7. Old commit SHAs are no longer reachable from any branch.
+`server/data/vectors.json` was removed from every commit using a history rewrite, and the rewritten history was force-pushed. The same pass removed the obsolete scratch files listed in §4.7 and replaced the personal email in commit metadata with GitHub's noreply address. Old commit SHAs are no longer reachable from any branch.
 
 If you clone an older copy of this repository, delete it and re-clone; old clones still contain the original objects locally. GitHub may retain unreachable objects in its cache for a short period, but they are no longer part of the repository's history. If you also published this history to another remote, force-push the rewritten branch there as well.
 
