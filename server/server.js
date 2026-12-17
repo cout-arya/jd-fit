@@ -10,7 +10,7 @@ const authRoutes = require('./routes/auth');
 const analyzeRoutes = require('./routes/analyzeRoutes');
 const reportRoutes = require('./routes/reportRoutes');
 const coverLetterRoutes = require('./routes/coverLetter');
-const { getClient, isRedisAvailable } = require('./utils/redisClient');
+const { getClient, getRedisStatus, isRedisAvailable } = require('./utils/redisClient');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -213,10 +213,14 @@ app.use('/api/cover-letter', coverLetterRoutes);
 // Health-check (includes database state so a dead DB is visible)
 app.get('/health', (req, res) => {
     const dbUp = mongoose.connection.readyState === 1;
+    const redisUp = isRedisAvailable();
+    const redisStatus = getRedisStatus();
     res.status(dbUp ? 200 : 503).json({
         status: dbUp ? 'ok' : 'degraded',
         database: dbUp ? 'up' : 'down',
-        redis: isRedisAvailable() ? 'up' : 'down',
+        redis: redisUp ? 'up' : 'down',
+        redisConfigured: redisStatus.configured,
+        ...(!redisUp && redisStatus.error ? { redisError: redisStatus.error } : {}),
     });
 });
 
