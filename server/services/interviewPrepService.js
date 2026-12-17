@@ -1,5 +1,6 @@
 const axios = require('axios');
 const { LIMITS, clampText } = require('../utils/llmInput');
+const { getModel } = require('../utils/llmConfig');
 
 /**
  * Interview Preparation Service
@@ -18,7 +19,7 @@ async function generateInterviewQuestions(resumeText, jdText) {
         const response = await axios.post(
             'https://openrouter.ai/api/v1/chat/completions',
             {
-                model: 'google/gemini-2.5-flash',
+                model: getModel(),
                 max_tokens: 1500,
                 messages: [
                     {

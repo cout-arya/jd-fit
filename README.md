@@ -30,7 +30,7 @@ A production-ready, RAG-powered web application that intelligently analyzes resu
 
 - **Frontend:** React 19, Vite, Tailwind CSS, Framer Motion, Lucide React, Axios
 - **Backend:** Node.js 20, Express 5, Mongoose 9, JWT, PDFKit, Multer
-- **AI / LLM Layer:** OpenRouter API (`google/gemini-2.5-flash`)
+- **AI / LLM Layer:** OpenRouter API (`google/gemini-3.1-flash-lite` by default, configurable via `OPENROUTER_MODEL`)
 - **Vector Search:** Cosine Similarity via Custom Embedding Store (`openai/text-embedding-3-small`)
 - **Database:** MongoDB Atlas / Local MongoDB
 - **Testing:** Jest, Supertest, MongoDB Memory Server (6 suites / 47 tests passing)
@@ -69,6 +69,8 @@ cp .env.example .env          # only needed for docker-compose
 ```env
 PORT=4000
 OPENROUTER_API_KEY=your_openrouter_key
+# Optional: any OpenRouter chat model ID (defaults to google/gemini-3.1-flash-lite)
+OPENROUTER_MODEL=google/gemini-3.1-flash-lite
 MONGO_URI=mongodb://localhost:27017/resume-analyzer
 # Upstash: rediss://default:<password>@<instance>.upstash.io:6379
 REDIS_URL=redis://localhost:6379

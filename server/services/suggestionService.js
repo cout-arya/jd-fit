@@ -1,6 +1,7 @@
 const axios = require('axios');
 const { v4: uuidv4 } = require('uuid');
 const { LIMITS, clampText } = require('../utils/llmInput');
+const { getModel } = require('../utils/llmConfig');
 
 /**
  * Resume Bullet Suggestion Service
@@ -117,7 +118,7 @@ STRICT OUTPUT FORMAT — return only valid JSON, no markdown, no explanation:
         const response = await axios.post(
             'https://openrouter.ai/api/v1/chat/completions',
             {
-                model: 'google/gemini-2.5-flash',
+                model: getModel(),
                 max_tokens: 1500,
                 messages: [
                     { role: 'system', content: 'You are a resume optimization expert. Return only valid JSON.' },

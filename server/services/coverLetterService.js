@@ -1,6 +1,7 @@
 const axios = require('axios');
 const PDFDocument = require('pdfkit');
 const { LIMITS, clampText } = require('../utils/llmInput');
+const { getModel } = require('../utils/llmConfig');
 
 /**
  * Cover Letter Service
@@ -53,7 +54,7 @@ async function generateCoverLetterStream(resumeText, jobDescription, companyName
     const response = await axios.post(
         'https://openrouter.ai/api/v1/chat/completions',
         {
-            model: 'google/gemini-2.5-flash',
+            model: getModel(),
                 max_tokens: 1500,
             messages: [
                 { role: 'system', content: 'You are an expert cover letter writer. Write only the cover letter body.' },

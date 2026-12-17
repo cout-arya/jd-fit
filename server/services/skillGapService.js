@@ -1,5 +1,6 @@
 const axios = require('axios');
 const { LIMITS, clampText } = require('../utils/llmInput');
+const { getModel } = require('../utils/llmConfig');
 
 /**
  * Skill Gap Analysis Service
@@ -19,7 +20,7 @@ async function extractSkills(text, docType) {
         const response = await axios.post(
             'https://openrouter.ai/api/v1/chat/completions',
             {
-                model: 'google/gemini-2.5-flash',
+                model: getModel(),
                 max_tokens: 1500,
                 messages: [
                     {
@@ -115,7 +116,7 @@ async function categorizeSkills(jdSkills, resumeSkills) {
         const response = await axios.post(
             'https://openrouter.ai/api/v1/chat/completions',
             {
-                model: 'google/gemini-2.5-flash',
+                model: getModel(),
                 max_tokens: 1500,
                 messages: [
                     {
@@ -210,7 +211,7 @@ async function generateSuggestions(missingSkills) {
         const response = await axios.post(
             'https://openrouter.ai/api/v1/chat/completions',
             {
-                model: 'google/gemini-2.5-flash',
+                model: getModel(),
                 max_tokens: 1500,
                 messages: [
                     {

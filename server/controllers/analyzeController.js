@@ -7,6 +7,7 @@ const { getSessionCache, setSessionCache, invalidateSessionCache } = require('..
 const { invalidateAnalysisCache } = require('../utils/analysisCache');
 const { getChatHistory, setChatHistory, invalidateChatHistory } = require('../utils/chatCache');
 const { LIMITS, clampText } = require('../utils/llmInput');
+const { getModel } = require('../utils/llmConfig');
 
 // ─── Session Helpers ─────────────────────────────────────────────────────────
 
@@ -257,7 +258,7 @@ Instructions:
         const response = await axios.post(
             'https://openrouter.ai/api/v1/chat/completions',
             {
-                model: 'google/gemini-2.5-flash',
+                model: getModel(),
                 max_tokens: 1500,
                 messages
             },

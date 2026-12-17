@@ -1,5 +1,6 @@
 const axios = require('axios');
 const vectorStore = require('../utils/vectorStore');
+const { getModel } = require('../utils/llmConfig');
 
 /**
  * ATS Scoring Service — v3.0
@@ -13,7 +14,6 @@ const vectorStore = require('../utils/vectorStore');
  */
 
 const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions';
-const MODEL = 'google/gemini-2.5-flash';
 
 function getHeaders() {
     return {
@@ -28,7 +28,7 @@ function getHeaders() {
 async function extractKeywordsFromJD(jdText) {
     try {
         const response = await axios.post(OPENROUTER_URL, {
-            model: MODEL,
+            model: getModel(),
                 max_tokens: 1500,
             messages: [
                 {
@@ -224,7 +224,7 @@ function chunkText(text, chunkSize = 500) {
 async function calculateExperienceRelevance(resumeText, jdText) {
     try {
         const response = await axios.post(OPENROUTER_URL, {
-            model: MODEL,
+            model: getModel(),
                 max_tokens: 1500,
             messages: [
                 {
@@ -365,7 +365,7 @@ async function generateSummary(breakdown, keywordData, experienceData, impactDat
 
     try {
         const response = await axios.post(OPENROUTER_URL, {
-            model: MODEL,
+            model: getModel(),
                 max_tokens: 1500,
             messages: [
                 {
