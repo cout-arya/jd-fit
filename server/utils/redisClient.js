@@ -33,7 +33,7 @@ function isUpstashHost(url) {
  */
 function resolveRedisUrl() {
     let direct = cleanEnv(process.env.REDIS_URL) || cleanEnv(process.env.UPSTASH_REDIS_URL);
-    direct = direct.replace(/^REDIS_URL\s*=\s*/i, '');
+    direct = cleanEnv(direct.replace(/^REDIS_URL\s*=\s*/i, ''));
 
     const restUrl = cleanEnv(process.env.UPSTASH_REDIS_REST_URL);
     const token = cleanEnv(process.env.UPSTASH_REDIS_REST_TOKEN) || cleanEnv(process.env.UPSTASH_REDIS_TOKEN);
