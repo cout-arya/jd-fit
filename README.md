@@ -70,6 +70,7 @@ cp .env.example .env          # only needed for docker-compose
 PORT=4000
 OPENROUTER_API_KEY=your_openrouter_key
 MONGO_URI=mongodb://localhost:27017/resume-analyzer
+# Upstash: rediss://default:<password>@<instance>.upstash.io:6379
 REDIS_URL=redis://localhost:6379
 APP_URL=http://localhost:4000
 JWT_SECRET=your_jwt_secret
@@ -77,7 +78,7 @@ JWT_REFRESH_SECRET=your_refresh_secret
 GOOGLE_CLIENT_ID=your_google_client_id
 ALLOWED_ORIGINS=http://localhost:5173,http://localhost:3000,http://localhost:3005,https://resume-analyser-1-hg6s.onrender.com
 ```
-Redis is optional — the API automatically falls back to in-memory caches and rate limits if it is unreachable. `ALLOWED_ORIGINS` must include every deployed frontend URL, otherwise the browser blocks the API at the CORS preflight.
+Redis is optional — the API automatically falls back to in-memory caches and rate limits if it is unreachable. For Upstash, use `rediss://default:<password>@<instance>.upstash.io:6379` (TLS is required). `ALLOWED_ORIGINS` must include every deployed frontend URL, otherwise the browser blocks the API at the CORS preflight.
 
 ### 3. Run Locally
 **Terminal 1 (Backend):**
