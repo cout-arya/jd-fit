@@ -129,14 +129,19 @@ const DEFAULT_ALLOWED_ORIGINS = [
     'http://localhost:3000',
     'http://localhost:3005',
     'http://localhost',
-    // Deployed frontend. Override with ALLOWED_ORIGINS in production.
+    // Deployed frontend. Kept in the built-in list so a stale
+    // ALLOWED_ORIGINS value on the host cannot lock the app out.
     'https://resume-analyser-1-hg6s.onrender.com',
-].join(',');
+];
 
-const allowedOrigins = (process.env.ALLOWED_ORIGINS || DEFAULT_ALLOWED_ORIGINS)
-    .split(',')
-    .map(origin => origin.trim().replace(/\/+$/, ''))
-    .filter(Boolean);
+// Defaults are always allowed; ALLOWED_ORIGINS adds extra origins (custom
+// domains, preview deployments) instead of replacing the safe defaults.
+const allowedOrigins = [...new Set(
+    `${DEFAULT_ALLOWED_ORIGINS.join(',')},${process.env.ALLOWED_ORIGINS || ''}`
+        .split(',')
+        .map(origin => origin.trim().replace(/\/+$/, ''))
+        .filter(Boolean)
+)];
 
 const corsOptions = {
     origin(origin, callback) {
