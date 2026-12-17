@@ -16,6 +16,7 @@ const ChatInterface = ({ sessionId, isReady }) => {
     const [input, setInput] = useState('');
     const [loading, setLoading] = useState(false);
     const messagesEndRef = useRef(null);
+    const messagesContainerRef = useRef(null);
     const { api } = useAuth();
     const { conversationHistory, setConversationHistory, chatMessages, setChatMessages } = useSession();
 
@@ -24,7 +25,11 @@ const ChatInterface = ({ sessionId, isReady }) => {
     const setMessages = setChatMessages;
 
     const scrollToBottom = () => {
-        messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+        const container = messagesContainerRef.current;
+        if (!container) return;
+        // Scroll only the chat list. scrollIntoView() would also scroll the
+        // document, making the whole page jump to the bottom on every render.
+        container.scrollTo({ top: container.scrollHeight, behavior: "smooth" });
     };
 
     useEffect(() => {
@@ -142,7 +147,7 @@ const ChatInterface = ({ sessionId, isReady }) => {
                 </div>
             )}
 
-            <div className="flex-1 overflow-y-auto p-6 space-y-6 bg-zinc-50">
+            <div ref={messagesContainerRef} className="flex-1 overflow-y-auto overscroll-contain p-6 space-y-6 bg-zinc-50">
                 {messages.map((msg, idx) => (
                     <div key={idx} className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}>
                         <div className={`flex gap-3 max-w-[85%] ${msg.role === 'user' ? 'flex-row-reverse' : ''}`}>

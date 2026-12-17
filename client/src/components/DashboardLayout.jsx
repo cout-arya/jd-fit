@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { NavLink, useNavigate, Link } from 'react-router-dom';
+import React, { useState, useEffect, useRef } from 'react';
+import { NavLink, useNavigate, useLocation, Link } from 'react-router-dom';
 import { BrainCircuit, FileText, TrendingUp, BarChart3, GraduationCap, Lightbulb, FileSignature, LogOut, PanelLeftOpen, PanelLeftClose, Plus, Trash2, Loader2 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useSession } from '../context/SessionContext';
@@ -8,7 +8,14 @@ const DashboardLayout = ({ children }) => {
     const { logout, user } = useAuth();
     const { isReady, pastSessions, loadingSessions, loadSession, newSession, deleteSessionById } = useSession();
     const navigate = useNavigate();
+    const location = useLocation();
+    const mainRef = useRef(null);
     const [sidebarOpen, setSidebarOpen] = useState(false);
+
+    // Reset the dashboard's internal scroll area to the top on page changes.
+    useEffect(() => {
+        mainRef.current?.scrollTo({ top: 0, left: 0 });
+    }, [location.pathname]);
 
     const handleLogout = () => {
         logout();
@@ -37,7 +44,7 @@ const DashboardLayout = ({ children }) => {
     };
 
     return (
-        <div className="min-h-screen bg-[#f3f6ec] text-zinc-900 font-body flex flex-col">
+        <div className="h-screen overflow-hidden bg-[#f3f6ec] text-zinc-900 font-body flex flex-col">
             {/* Top Navigation Bar */}
             <header className="bg-white border-b-4 border-zinc-900 sticky top-0 z-20 shadow-[0px_4px_0px_#18181b]">
                 <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
@@ -141,7 +148,7 @@ const DashboardLayout = ({ children }) => {
                 </div>
             </header>
 
-            <div className="flex flex-1 relative overflow-hidden">
+            <div className="flex flex-1 min-h-0 relative overflow-hidden">
                 {/* Session History Sidebar */}
                 <div
                     className={`absolute z-10 md:relative h-full transition-all duration-300 ease-in-out ${sidebarOpen ? 'w-full sm:w-80 translate-x-0' : 'w-0 -translate-x-full border-r-0'} bg-white border-r-4 border-zinc-900 shadow-[4px_0px_0px_#18181b] flex flex-col shrink-0`}
@@ -221,7 +228,7 @@ const DashboardLayout = ({ children }) => {
                 </div>
 
                 {/* Page Content */}
-                <main className={`flex-1 overflow-y-auto w-full transition-all duration-300`}>
+                <main ref={mainRef} className={`flex-1 min-w-0 overflow-y-auto overscroll-contain w-full transition-all duration-300`}>
                     <div className="px-4 sm:px-6 py-8 w-full">
                         {children}
                     </div>
