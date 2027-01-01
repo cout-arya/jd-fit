@@ -90,8 +90,10 @@ const SuggestionsPage = () => {
         <div className="space-y-8">
             {errorBanner}
 
-            {/* Regenerate Button */}
-            <div className="flex justify-end">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+                <p className="text-sm font-bold text-zinc-600">
+                    Fill in anything in [brackets], and check that each line is true before you use it.
+                </p>
                 <button
                     onClick={runSuggestions}
                     className="px-6 py-3 text-sm text-zinc-900 bg-white border-[3px] border-zinc-900 font-black rounded-xl shadow-[4px_4px_0px_#18181b] hover:-translate-y-1 transition-all uppercase tracking-widest flex items-center gap-2"

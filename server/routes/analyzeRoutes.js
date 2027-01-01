@@ -170,7 +170,7 @@ router.post('/suggestions', async (req, res) => {
         const { matched, missing } = await getKnownSkills(sessionId);
         const { suggestions, totalCount, failed } = await generateSuggestions(resumeText, jdText, matched, missing);
         if (failed) {
-            return res.status(502).json({ error: 'The AI service is unavailable right now. Please try again.' });
+            return res.status(502).json({ error: 'Could not generate suggestions right now. Please try again.' });
         }
 
         await saveResults(sessionId, docIds, { suggestions });

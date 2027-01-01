@@ -1,6 +1,6 @@
 const { chatCompletionJson } = require('../utils/llmClient');
 const { LIMITS, clampText } = require('../utils/llmInput');
-const { filterGarbageTerms, containsTerm } = require('../utils/skillTerms');
+const { TECH_SKILLS, SOFT_SKILLS, filterGarbageTerms, containsTerm } = require('../utils/skillTerms');
 const { logger } = require('../utils/logger');
 
 /**
@@ -48,21 +48,7 @@ ${clampText(text, LIMITS[docType])}`
  * Fallback skill extraction using pattern matching.
  */
 function fallbackSkillExtraction(text) {
-    const commonSkills = [
-        'javascript', 'typescript', 'python', 'java', 'c++', 'c#', 'go', 'rust', 'ruby', 'php', 'swift', 'kotlin',
-        'react', 'angular', 'vue', 'next.js', 'node.js', 'express', 'django', 'flask', 'spring boot',
-        'html', 'css', 'tailwind', 'sass', 'bootstrap',
-        'docker', 'kubernetes', 'aws', 'gcp', 'azure', 'terraform', 'jenkins', 'ci/cd',
-        'mongodb', 'postgresql', 'mysql', 'redis', 'elasticsearch', 'dynamodb',
-        'git', 'github', 'gitlab', 'jira', 'agile', 'scrum',
-        'machine learning', 'deep learning', 'nlp', 'computer vision', 'tensorflow', 'pytorch',
-        'rest api', 'graphql', 'microservices', 'serverless', 'oauth',
-        'figma', 'sketch', 'adobe xd',
-        'linux', 'bash', 'powershell',
-        'communication', 'leadership', 'problem solving', 'teamwork', 'project management'
-    ];
-
-    return commonSkills.filter(skill => containsTerm(text, skill));
+    return [...TECH_SKILLS, ...SOFT_SKILLS].filter(skill => containsTerm(text, skill));
 }
 
 // ─── Skill Matching & Categorization ────────────────────────────────────────
@@ -134,10 +120,10 @@ function fallbackCategorization(jdSkills, resumeSkills) {
         if (resumeLower.includes(jdLower)) {
             matched.push(jdSkill);
         } else {
-            // Check for partial match
+            // One skill names the other as whole words: "React" and "React
+            // Native", but not "Java" and "JavaScript".
             const partialMatch = resumeSkills.find(rs =>
-                rs.toLowerCase().includes(jdLower) ||
-                jdLower.includes(rs.toLowerCase())
+                containsTerm(rs, jdSkill) || containsTerm(jdSkill, rs)
             );
 
             if (partialMatch) {
@@ -231,4 +217,4 @@ async function analyzeSkillGap(resumeText, jdText) {
     };
 }
 
-module.exports = { analyzeSkillGap };
+module.exports = { analyzeSkillGap, fallbackCategorization };
