@@ -29,6 +29,38 @@ const GoogleSignInButton = () => {
         let didInit = false;
         let intervalId = null;
         let timeoutId = null;
+        let resizeTimer = null;
+        let renderedWidth = 0;
+
+        // Google draws the button at a fixed width, so draw it again when the
+        // available width changes.
+        const renderButton = () => {
+            const container = buttonRef.current;
+            if (cancelled || !didInit || !container) return;
+            const width = Math.max(200, Math.min(400, container.offsetWidth || 320));
+            if (width === renderedWidth) return;
+            renderedWidth = width;
+            container.replaceChildren();
+            window.google.accounts.id.renderButton(container, {
+                theme: 'outline',
+                size: 'large',
+                width,
+                text: 'continue_with',
+                shape: 'rectangular',
+                logo_alignment: 'left'
+            });
+        };
+
+        const resizeObserver = new ResizeObserver(() => {
+            clearTimeout(resizeTimer);
+            resizeTimer = setTimeout(renderButton, 150);
+        });
+        if (buttonRef.current) resizeObserver.observe(buttonRef.current);
+
+        const stopResizing = () => {
+            resizeObserver.disconnect();
+            clearTimeout(resizeTimer);
+        };
 
         const initialize = () => {
             if (cancelled || didInit) return true;
@@ -42,18 +74,7 @@ const GoogleSignInButton = () => {
                 cancel_on_tap_outside: true
             });
 
-            // Render the Google-styled button
-            if (buttonRef.current) {
-                const width = Math.max(200, Math.min(400, buttonRef.current.offsetWidth || 320));
-                window.google.accounts.id.renderButton(buttonRef.current, {
-                    theme: 'outline',
-                    size: 'large',
-                    width,
-                    text: 'continue_with',
-                    shape: 'rectangular',
-                    logo_alignment: 'left'
-                });
-            }
+            renderButton();
             return true;
         };
 
@@ -61,7 +82,10 @@ const GoogleSignInButton = () => {
         // on first render. Try immediately, then react to the script load and
         // poll briefly as a fallback.
         if (initialize()) {
-            return () => { cancelled = true; };
+            return () => {
+                cancelled = true;
+                stopResizing();
+            };
         }
 
         const script = document.querySelector('script[src*="accounts.google.com/gsi/client"]');
@@ -84,6 +108,7 @@ const GoogleSignInButton = () => {
 
         return () => {
             cancelled = true;
+            stopResizing();
             if (script) script.removeEventListener('load', handleScriptLoad);
             if (intervalId) clearInterval(intervalId);
             if (timeoutId) clearTimeout(timeoutId);

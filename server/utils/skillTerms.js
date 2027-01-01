@@ -13,6 +13,36 @@ const PDF_ARTIFACTS = new Set([
     'mediabox', 'cropbox',
 ]);
 
+// Well-known skills, for finding them in text without the AI.
+const TECH_SKILLS = [
+    'javascript', 'typescript', 'python', 'java', 'c++', 'c#', 'go', 'rust', 'ruby', 'php', 'swift', 'kotlin', 'scala',
+    'react', 'react native', 'angular', 'vue', 'next.js', 'node.js', 'express', 'django', 'flask', 'spring boot',
+    'laravel', 'flutter', 'redux',
+    'html', 'css', 'tailwind', 'sass', 'bootstrap',
+    'docker', 'kubernetes', 'aws', 'gcp', 'azure', 'terraform', 'ansible', 'jenkins', 'ci/cd',
+    'mongodb', 'postgresql', 'mysql', 'redis', 'elasticsearch', 'dynamodb', 'kafka', 'rabbitmq', 'snowflake',
+    'git', 'github', 'gitlab', 'jira', 'agile', 'scrum',
+    'machine learning', 'deep learning', 'nlp', 'computer vision', 'tensorflow', 'pytorch',
+    'rest api', 'graphql', 'microservices', 'serverless', 'oauth',
+    'figma', 'sketch', 'adobe xd', 'tableau', 'power bi',
+    'linux', 'bash', 'powershell',
+];
+const SOFT_SKILLS = ['communication', 'leadership', 'problem solving', 'teamwork', 'project management'];
+
+// Other names for the same skill.
+const ALIASES = [
+    ['postgresql', 'postgres'],
+    ['kubernetes', 'k8s'],
+    ['aws', 'amazon web services'],
+    ['gcp', 'google cloud'],
+    ['go', 'golang'],
+    ['javascript', 'js'],
+    ['typescript', 'ts'],
+    ['machine learning', 'ml'],
+    ['rest api', 'restful api'],
+    ['ci/cd', 'continuous integration'],
+];
+
 // The only one-letter terms worth keeping.
 const SINGLE_LETTER_SKILLS = new Set(['c', 'r']);
 
@@ -44,4 +74,11 @@ function containsTerm(text, term) {
     return new RegExp(`(?<![a-z0-9])${escaped}(?:s|es)?(?![a-z0-9+#])`, 'i').test(text);
 }
 
-module.exports = { filterGarbageTerms, containsTerm };
+/** Like containsTerm, but also accepts other names and spellings ("NodeJS", "full-stack"). */
+function mentionsSkill(text, skill) {
+    const simplify = value => value.replace(/\.(?=[a-z])/gi, '').replace(/-/g, ' ');
+    const names = ALIASES.find(group => group.includes(skill.toLowerCase().trim())) || [skill];
+    return names.some(name => containsTerm(simplify(text), simplify(name)));
+}
+
+module.exports = { TECH_SKILLS, SOFT_SKILLS, filterGarbageTerms, containsTerm, mentionsSkill };

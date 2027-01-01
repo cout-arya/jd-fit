@@ -154,7 +154,7 @@ describe('analysis caching', () => {
         const res = await post('/api/analyze/suggestions', { sessionId });
         expect(res.body.totalCount).toBe(0);
         expect(prompt).toContain('(do not focus on these): React\n');
-        expect(prompt).toContain('(prioritize gaps): Terraform, Kafka\n');
+        expect(prompt).toContain('(never claim these in a rewrite): Terraform, Kafka\n');
     });
 
     it('should report an AI outage instead of "no suggestions"', async () => {

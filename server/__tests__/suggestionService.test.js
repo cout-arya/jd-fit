@@ -1,5 +1,5 @@
 const { setupTestDB, teardownTestDB, clearTestDB, createTestUser } = require('./setup');
-const { generateSuggestions, bulletExistsInResume, similarity } = require('../services/suggestionService');
+const { generateSuggestions, findInventedClaims, bulletExistsInResume, similarity } = require('../services/suggestionService');
 const axios = require('axios');
 
 // Mock axios to avoid real LLM calls
@@ -85,6 +85,32 @@ describe('bulletExistsInResume()', () => {
     });
 });
 
+// ─── Unit Tests: findInventedClaims() ────────────────────────────────────────
+
+describe('findInventedClaims()', () => {
+    const resume = 'Built web apps with React, NodeJS and MySQL for 20 clients. Led five engineers. Served 10,000 users. REST APIs, JavaScript.';
+
+    it.each([
+        ['Built 20 web apps with React and Node.js'],
+        ['Led a team of 5 engineers, showing leadership'],
+        ['Delivered RESTful APIs for 10K+ users'],
+        ['Cut load time by [X%] for [number of users]'],
+        ['Built D3 charts with OAuth2-style names'],
+    ])('should accept "%s"', rewrite => {
+        expect(findInventedClaims(rewrite, resume, ['Leadership', 'AWS'])).toEqual([]);
+    });
+
+    it.each([
+        ['Deployed apps on AWS with Postgres', ['aws', 'postgresql']],
+        ['Integrated a Java service', ['java']],
+        ['Improved performance by 30% [estimated]', ['30']],
+        ['Practised event sourcing', ['event sourcing']],
+    ])('should catch the claims in "%s"', (rewrite, claims) => {
+        const found = findInventedClaims(rewrite, resume, ['Event Sourcing']);
+        expect(found.sort()).toEqual(claims.sort());
+    });
+});
+
 // ─── Integration Tests: generateSuggestions() ────────────────────────────────
 
 describe('generateSuggestions()', () => {
@@ -113,7 +139,7 @@ describe('generateSuggestions()', () => {
                                     id: '1',
                                     originalBullet: 'Worked on backend APIs',
                                     reason: 'Missing quantification and technology specifics',
-                                    rewrittenBullet: 'Engineered 15+ RESTful APIs using Node.js and Express, serving 10K+ daily requests',
+                                    rewrittenBullet: 'Engineered backend APIs that serve [number] daily requests',
                                     confidence: 'high',
                                     category: 'quantification'
                                 },
@@ -121,7 +147,7 @@ describe('generateSuggestions()', () => {
                                     id: '2',
                                     originalBullet: 'Fixed bugs in the system',
                                     reason: 'Vague and lacks impact',
-                                    rewrittenBullet: 'Resolved 50+ critical production bugs, reducing system downtime by 30%',
+                                    rewrittenBullet: 'Resolved production bugs, reducing system downtime by [X%]',
                                     confidence: 'medium',
                                     category: 'impact'
                                 }
@@ -210,6 +236,41 @@ describe('generateSuggestions()', () => {
 
         const result = await generateSuggestions(resumeText, jobDescription);
         expect(result.suggestions.length).toBe(1);
+    });
+
+    describe('when rewrites claim things the resume does not say', () => {
+        const answer = (...rewrites) => ({
+            data: { choices: [{ message: { content: JSON.stringify({
+                suggestions: rewrites.map(rewrittenBullet => ({
+                    originalBullet: 'Worked on backend APIs', reason: 'vague', rewrittenBullet, confidence: 'high', category: 'impact'
+                }))
+            }) } }] }
+        });
+
+        it('should drop only those suggestions', async () => {
+            axios.post.mockResolvedValueOnce(answer('Built backend APIs on AWS', 'Built and maintained backend APIs'));
+            const { suggestions } = await generateSuggestions(resumeText, jobDescription, [], ['AWS']);
+            expect(suggestions.map(s => s.rewrittenBullet)).toEqual(['Built and maintained backend APIs']);
+            expect(axios.post).toHaveBeenCalledTimes(1);
+        });
+
+        it('should ask once more, naming the claims, if none are left', async () => {
+            axios.post
+                .mockResolvedValueOnce(answer('Built backend APIs on AWS'))
+                .mockResolvedValueOnce(answer('Built and maintained backend APIs'));
+            const { suggestions, failed } = await generateSuggestions(resumeText, jobDescription, [], ['AWS']);
+            expect(failed).toBe(false);
+            expect(suggestions).toHaveLength(1);
+            expect(axios.post.mock.calls[1][1].messages.at(-1).content).toContain('(aws)');
+        });
+
+        it('should fail, not report a perfect resume, if the second answer is no better', async () => {
+            axios.post.mockResolvedValue(answer('Built backend APIs on AWS'));
+            const result = await generateSuggestions(resumeText, jobDescription, [], ['AWS']);
+            expect(result).toEqual({ suggestions: [], totalCount: 0, failed: true });
+            expect(axios.post).toHaveBeenCalledTimes(2);
+            axios.post.mockReset();
+        });
     });
 
     it('should return empty array on LLM failure', async () => {
