@@ -20,17 +20,22 @@ const SUGGESTED_QUESTIONS = [
     "What experience gaps should I address?"
 ];
 
+// Embedding similarity runs low even for good matches: questions about the
+// documents score about 0.25 to 0.5, unrelated ones below 0.2. Shown as a
+// percentage, that made every good answer look bad.
+const MIN_RELATED_SCORE = 0.2;
+
+/** Tells whether the documents say anything about the question. */
 const RelevanceBadge = ({ score }) => {
-    const percent = Math.round(score * 100);
-    const colors =
-        percent >= 80 ? 'text-lime-700 bg-lime-100 border-lime-400' :
-        percent >= 60 ? 'text-amber-700 bg-amber-100 border-amber-400' :
-        'text-rose-700 bg-rose-100 border-rose-400';
+    const isRelated = score >= MIN_RELATED_SCORE;
+    const colors = isRelated
+        ? 'text-lime-700 bg-lime-100 border-lime-400'
+        : 'text-amber-700 bg-amber-100 border-amber-400';
 
     return (
         <span className={`inline-flex items-center gap-1 text-xs font-bold uppercase tracking-widest ${colors} border-2 px-2 py-0.5 rounded-lg shadow-[2px_2px_0px_#18181b] mt-3`}>
             <BarChart2 size={12} strokeWidth={3} />
-            {percent}% relevance{percent < 60 && ' — Low relevance'}
+            {isRelated ? 'Based on your documents' : 'Little about this in your documents'}
         </span>
     );
 };
