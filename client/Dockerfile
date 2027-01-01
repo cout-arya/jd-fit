@@ -28,15 +28,16 @@ RUN printf 'server {\n\
     listen 80;\n\
     root /usr/share/nginx/html;\n\
     index index.html;\n\
+    gzip on;\n\
+    gzip_types text/css application/javascript application/json image/svg+xml;\n\
     # Required for the Google Identity Services popup to postMessage back.\n\
     add_header Cross-Origin-Opener-Policy "same-origin-allow-popups" always;\n\
     location / {\n\
         try_files $uri $uri/ /index.html;\n\
     }\n\
-    # Cache static assets aggressively\n\
-    location ~* \\.(js|css|png|jpg|jpeg|gif|ico|svg|woff2?)$ {\n\
-        expires 1y;\n\
-        add_header Cache-Control "public, immutable";\n\
+    # Files in assets/ have a hash in their name, so they never change\n\
+    location /assets/ {\n\
+        add_header Cache-Control "public, max-age=31536000, immutable";\n\
     }\n\
 }\n' > /etc/nginx/conf.d/default.conf
 

@@ -23,7 +23,8 @@ async function setupTestDB() {
     process.env.OPENROUTER_API_KEY = 'test-key';
     process.env.APP_URL = 'http://localhost:4000';
 
-    await mongoose.connect(uri);
+    // The driver loads `os` with a dynamic import(), which Jest does not support.
+    await mongoose.connect(uri, { runtimeAdapters: { os: require('os') } });
 }
 
 /**

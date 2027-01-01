@@ -1,11 +1,12 @@
-import React, { useState, useRef, useEffect } from 'react';
-// eslint-disable-next-line no-unused-vars
+import { useState } from 'react';
 import { motion } from 'framer-motion';
 import { FileSignature, Download, RefreshCw, Loader2, Send, FileText } from 'lucide-react';
-import { useSession } from '../context/SessionContext';
+import Banner from '../components/Banner';
 import { useAuth } from '../context/AuthContext';
+import { useSession } from '../context/SessionContext';
+import { downloadBlob } from '../utils/downloadBlob';
 
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:4000';
+const MAX_NOTES_LENGTH = 300;
 
 const tones = [
     { value: 'formal', label: 'Formal', emoji: '🎩', desc: 'Polished & professional' },
@@ -13,151 +14,49 @@ const tones = [
     { value: 'concise', label: 'Concise', emoji: '⚡', desc: 'Under 200 words' }
 ];
 
-export default function CoverLetterPage() {
-    const { sessionId, isReady } = useSession();
+const CoverLetterPage = () => {
+    const { coverLetter, setCoverLetter, runCoverLetter, tasks } = useSession();
     const { api } = useAuth();
 
     const [tone, setTone] = useState('formal');
     const [personalNotes, setPersonalNotes] = useState('');
     const [companyName, setCompanyName] = useState('');
     const [jobTitle, setJobTitle] = useState('');
-    const [coverLetter, setCoverLetter] = useState('');
-    const [generating, setGenerating] = useState(false);
-    const [generated, setGenerated] = useState(false);
-    const [error, setError] = useState(null);
-    const abortRef = useRef(null);
+    const [downloadError, setDownloadError] = useState(null);
 
-    // Restore a previously generated cover letter for this session.
-    useEffect(() => {
-        if (!sessionId || !isReady) return undefined;
-        let cancelled = false;
+    const generating = tasks.coverLetter?.loading;
+    const error = downloadError || tasks.coverLetter?.error;
+    const filename = `cover-letter-${(companyName.trim() || 'draft').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-')}`;
 
-        // Reset when switching sessions before loading the saved draft.
-        setCoverLetter('');
-        setGenerated(false);
-
-        api.get(`/api/analyze/cached/${sessionId}`)
-            .then(({ data }) => {
-                if (!cancelled && data.coverLetter) {
-                    setCoverLetter(data.coverLetter);
-                    setGenerated(true);
-                }
-            })
-            .catch(() => { /* non-fatal — the user can still generate */ });
-
-        return () => { cancelled = true; };
-    }, [sessionId, isReady, api]);
-
-    const handleGenerate = async () => {
-        if (!sessionId || !isReady) return;
-        setGenerating(true);
-        setError(null);
-        setCoverLetter('');
-        setGenerated(false);
-
-        try {
-            const textsRes = await api.get(`/api/analyze/cached/${sessionId}`);
-            const cached = textsRes.data;
-            // Use top-level resumeText/jdText from session files (always available after upload)
-            // Fall back to atsData fields for backward compatibility
-            const resumeText = cached.resumeText || cached.atsData?.resumeText || '';
-            const jobDescription = cached.jdText || cached.atsData?.jdText || '';
-
-            if (!resumeText || !jobDescription) {
-                setError('Could not retrieve your resume or JD text. Please re-upload your documents.');
-                setGenerating(false);
-                return;
-            }
-
-            const token = localStorage.getItem('accessToken');
-            const controller = new AbortController();
-            abortRef.current = controller;
-
-            const response = await fetch(`${API_URL}/api/cover-letter/generate`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
-                body: JSON.stringify({ sessionId, resumeText, jobDescription, companyName, jobTitle, tone, personalNotes }),
-                signal: controller.signal
-            });
-
-            if (!response.ok) throw new Error('Failed to start cover letter generation');
-
-            const reader = response.body.getReader();
-            const decoder = new TextDecoder();
-            let buffer = '';
-
-            while (true) {
-                const { done, value } = await reader.read();
-                if (done) break;
-                buffer += decoder.decode(value, { stream: true });
-                const lines = buffer.split('\n');
-                buffer = lines.pop() || '';
-                for (const line of lines) {
-                    if (line.startsWith('data: ')) {
-                        const data = line.slice(6).trim();
-                        if (data === '[DONE]') continue;
-                        try {
-                            const parsed = JSON.parse(data);
-                            if (parsed.content) setCoverLetter(prev => prev + parsed.content);
-                            if (parsed.error) setError(parsed.error);
-                        } catch { /* skip */ }
-                    }
-                }
-            }
-            setGenerated(true);
-        } catch (err) {
-            if (err.name !== 'AbortError') {
-                console.error('Cover letter generation error:', err);
-                setError('Failed to generate cover letter. Please try again.');
-            }
-        } finally {
-            setGenerating(false);
-            abortRef.current = null;
-        }
+    const handleGenerate = () => {
+        setDownloadError(null);
+        runCoverLetter({ companyName, jobTitle, tone, personalNotes });
     };
 
     const handleDownloadTxt = () => {
-        const blob = new Blob([coverLetter], { type: 'text/plain' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `cover-letter-${(companyName || 'draft').toLowerCase().replace(/\s+/g, '-')}.txt`;
-        a.click();
-        URL.revokeObjectURL(url);
+        downloadBlob(new Blob([coverLetter], { type: 'text/plain' }), `${filename}.txt`);
     };
 
     const handleDownloadPdf = async () => {
+        setDownloadError(null);
         try {
-            const response = await api.post('/api/cover-letter/download-pdf', { text: coverLetter, companyName, jobTitle, tone }, { responseType: 'blob' });
-            const url = URL.createObjectURL(new Blob([response.data]));
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = `cover-letter-${(companyName || 'draft').toLowerCase().replace(/\s+/g, '-')}.pdf`;
-            a.click();
-            URL.revokeObjectURL(url);
+            const { data } = await api.post(
+                '/api/cover-letter/download-pdf',
+                { text: coverLetter, companyName, jobTitle },
+                { responseType: 'blob' }
+            );
+            downloadBlob(data, `${filename}.pdf`);
         } catch (err) {
-            console.error('PDF download error:', err);
-            setError('Failed to download PDF.');
+            console.error('PDF download failed:', err);
+            setDownloadError('Failed to download PDF. Please try again.');
         }
     };
-
-    if (!isReady) {
-        return (
-            <div className="flex flex-col items-center justify-center py-20 text-center border-[3px] border-dashed border-zinc-300 rounded-[2rem] bg-zinc-50">
-                <div className="w-20 h-20 bg-zinc-200 border-2 border-zinc-900 shadow-[4px_4px_0px_#18181b] rounded-2xl flex items-center justify-center mb-6">
-                    <FileSignature size={36} className="text-zinc-600" strokeWidth={2} />
-                </div>
-                <h2 className="text-3xl font-black text-zinc-900 mb-3 uppercase tracking-tighter">Upload Both Documents First</h2>
-                <p className="text-zinc-500 font-bold">A cover letter requires a completed analysis session.</p>
-            </div>
-        );
-    }
 
     return (
         <div className="max-w-3xl mx-auto space-y-8">
             {/* Header */}
             <div className="flex items-center gap-4">
-                <div className="w-14 h-14 bg-lime-400 border-2 border-zinc-900 shadow-[4px_4px_0px_#18181b] rounded-2xl flex items-center justify-center">
+                <div className="w-14 h-14 shrink-0 bg-lime-400 border-2 border-zinc-900 shadow-[4px_4px_0px_#18181b] rounded-2xl flex items-center justify-center">
                     <FileSignature size={28} className="text-zinc-900" strokeWidth={2.5} />
                 </div>
                 <div>
@@ -169,10 +68,11 @@ export default function CoverLetterPage() {
             {/* Configuration */}
             <div className="bg-white rounded-[2rem] border-[3px] border-zinc-900 shadow-[8px_8px_0px_#18181b] p-8 space-y-7">
                 {/* Company + Job Title */}
-                <div className="grid grid-cols-2 gap-5">
+                <div className="grid sm:grid-cols-2 gap-5">
                     <div>
-                        <label className="text-xs font-black text-zinc-500 mb-2 block uppercase tracking-widest">Company Name</label>
+                        <label htmlFor="company-name" className="text-xs font-black text-zinc-500 mb-2 block uppercase tracking-widest">Company Name</label>
                         <input
+                            id="company-name"
                             type="text"
                             value={companyName}
                             onChange={e => setCompanyName(e.target.value)}
@@ -181,8 +81,9 @@ export default function CoverLetterPage() {
                         />
                     </div>
                     <div>
-                        <label className="text-xs font-black text-zinc-500 mb-2 block uppercase tracking-widest">Job Title</label>
+                        <label htmlFor="job-title" className="text-xs font-black text-zinc-500 mb-2 block uppercase tracking-widest">Job Title</label>
                         <input
+                            id="job-title"
                             type="text"
                             value={jobTitle}
                             onChange={e => setJobTitle(e.target.value)}
@@ -194,8 +95,8 @@ export default function CoverLetterPage() {
 
                 {/* Tone Selector */}
                 <div>
-                    <label className="text-xs font-black text-zinc-500 mb-3 block uppercase tracking-widest">Tone</label>
-                    <div className="flex gap-4">
+                    <p className="text-xs font-black text-zinc-500 mb-3 uppercase tracking-widest">Tone</p>
+                    <div className="flex flex-col sm:flex-row gap-4">
                         {tones.map(t => (
                             <button
                                 key={t.value}
@@ -218,14 +119,16 @@ export default function CoverLetterPage() {
                 {/* Personal Notes */}
                 <div>
                     <div className="flex justify-between items-center mb-2">
-                        <label className="text-xs font-black text-zinc-500 uppercase tracking-widest">Anything specific to highlight?</label>
+                        <label htmlFor="personal-notes" className="text-xs font-black text-zinc-500 uppercase tracking-widest">Anything specific to highlight?</label>
                         <span className={`text-xs font-bold ${personalNotes.length > 280 ? 'text-rose-500' : 'text-zinc-400'}`}>
-                            {personalNotes.length}/300
+                            {personalNotes.length}/{MAX_NOTES_LENGTH}
                         </span>
                     </div>
                     <textarea
+                        id="personal-notes"
                         value={personalNotes}
-                        onChange={e => e.target.value.length <= 300 && setPersonalNotes(e.target.value)}
+                        onChange={e => setPersonalNotes(e.target.value)}
+                        maxLength={MAX_NOTES_LENGTH}
                         placeholder="e.g., I'm passionate about their recent AI product launch..."
                         rows={3}
                         className="w-full px-4 py-3 border-[3px] border-zinc-900 rounded-xl text-sm font-bold focus:outline-none focus:shadow-[4px_4px_0px_#18181b] transition-all bg-zinc-50 resize-none placeholder-zinc-400"
@@ -240,7 +143,7 @@ export default function CoverLetterPage() {
                 >
                     {generating ? (
                         <><Loader2 size={22} className="animate-spin" strokeWidth={3} /> Generating...</>
-                    ) : generated ? (
+                    ) : coverLetter ? (
                         <><RefreshCw size={22} strokeWidth={3} /> Regenerate</>
                     ) : (
                         <><Send size={22} strokeWidth={3} /> Generate Cover Letter</>
@@ -249,11 +152,7 @@ export default function CoverLetterPage() {
             </div>
 
             {/* Error */}
-            {error && (
-                <div className="p-5 bg-rose-50 border-[3px] border-rose-500 rounded-2xl shadow-[4px_4px_0px_#f43f5e] text-rose-700 font-bold">
-                    {error}
-                </div>
-            )}
+            {error && <Banner>{error}</Banner>}
 
             {/* Output */}
             {(coverLetter || generating) && (
@@ -262,9 +161,9 @@ export default function CoverLetterPage() {
                     animate={{ opacity: 1, y: 0 }}
                     className="bg-white rounded-[2rem] border-[3px] border-zinc-900 shadow-[8px_8px_0px_#18181b] p-8"
                 >
-                    <div className="flex items-center justify-between mb-6">
+                    <div className="flex flex-wrap items-center justify-between gap-4 mb-6">
                         <h2 className="text-2xl font-black text-zinc-900 uppercase tracking-tighter">Your Cover Letter</h2>
-                        {generated && (
+                        {coverLetter && !generating && (
                             <div className="flex gap-3">
                                 <button
                                     onClick={handleDownloadTxt}
@@ -290,15 +189,17 @@ export default function CoverLetterPage() {
                     )}
 
                     <textarea
+                        aria-label="Your cover letter"
                         value={coverLetter}
                         onChange={e => setCoverLetter(e.target.value)}
                         readOnly={generating}
                         rows={16}
                         className="w-full px-5 py-4 border-[3px] border-zinc-900 rounded-2xl text-sm font-semibold leading-relaxed focus:outline-none focus:shadow-[4px_4px_0px_#18181b] transition-all resize-y bg-zinc-50 text-zinc-900"
-                        placeholder={generating ? 'Generating...' : ''}
                     />
                 </motion.div>
             )}
         </div>
     );
-}
+};
+
+export default CoverLetterPage;

@@ -1,3 +1,6 @@
+import { ArrowRight, Briefcase, Mic, TrendingUp, Zap } from 'lucide-react';
+
+// The artwork on the right is hidden on small screens; lazy images are then never downloaded.
 export default function Hero({ onStart }) {
   return (
     <section className="relative overflow-hidden bg-[#f3f6ec] pt-32 pb-40">
@@ -13,7 +16,7 @@ export default function Hero({ onStart }) {
           <div className="text-zinc-900 relative z-20">
             <div className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-white border border-zinc-200 text-zinc-900 font-bold text-xs mb-8 tracking-wider uppercase shadow-[2px_2px_0px_#18181b]">
               <div className="flex items-center justify-center w-5 h-5 rounded-full bg-lime-400">
-                <span className="material-symbols-outlined text-[12px] text-zinc-900">bolt</span>
+                <Zap size={12} strokeWidth={3} />
               </div>
               GetReady AI
             </div>
@@ -37,8 +40,8 @@ export default function Hero({ onStart }) {
                 className="group flex flex-row items-center gap-3 px-8 py-4 bg-zinc-900 text-white rounded-[2rem] font-bold text-lg hover:bg-zinc-800 hover:-translate-y-1 transition-all shadow-[0px_8px_20px_rgba(0,0,0,0.15)] shadow-[0px_4px_0px_#4d4d4d]"
               >
                 PRACTICE
-                <span className="material-symbols-outlined bg-white text-zinc-900 rounded-full w-8 h-8 flex items-center justify-center text-sm group-hover:translate-x-1 transition-transform">
-                  arrow_forward
+                <span className="bg-white text-zinc-900 rounded-full w-8 h-8 flex items-center justify-center group-hover:translate-x-1 transition-transform">
+                  <ArrowRight size={16} strokeWidth={2.5} />
                 </span>
               </button>
 
@@ -59,7 +62,7 @@ export default function Hero({ onStart }) {
 
             {/* Main Center Image */}
             <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[340px] h-[480px] bg-zinc-200 rounded-[2.5rem] overflow-hidden shadow-[0px_20px_50px_-10px_rgba(0,0,0,0.3)] z-10 transform rotate-2 hover:rotate-0 transition-transform duration-500 border-[8px] border-white ring-1 ring-zinc-200">
-              <img src="/images/interview_illustration.png" alt="Interview" className="w-full h-full object-cover" onError={(e) => { e.target.src = 'https://images.unsplash.com/photo-1573164713988-8665fc963095?auto=format&fit=crop&q=80' }} />
+              <img src="/images/interview_illustration.webp" alt="Interview" width={640} height={640} loading="lazy" className="w-full h-full object-cover" />
 
               {/* Glass overlay text */}
               <div className="absolute bottom-6 left-1/2 -translate-x-1/2 w-4/5 bg-white/80 backdrop-blur-md px-4 py-3 rounded-2xl shadow-sm text-center border border-white">
@@ -71,7 +74,7 @@ export default function Hero({ onStart }) {
             <div className="absolute top-10 left-0 bg-lime-400 rounded-2xl p-5 shadow-[4px_8px_0px_#18181b] border-2 border-zinc-900 z-20 transform -rotate-3 animate-float">
               <div className="flex items-center justify-between gap-4 mb-2">
                 <span className="text-3xl font-black text-zinc-900">50+</span>
-                <span className="material-symbols-outlined text-zinc-900 text-xl">work</span>
+                <Briefcase size={20} className="text-zinc-900" />
               </div>
               <p className="text-xs font-bold text-zinc-800 max-w-[100px] leading-tight">roles and interview scenarios</p>
             </div>
@@ -80,7 +83,7 @@ export default function Hero({ onStart }) {
             <div className="absolute top-40 -left-12 bg-zinc-900 rounded-3xl p-5 shadow-[8px_16px_30px_-5px_rgba(0,0,0,0.2)] border border-zinc-700 z-20 animate-float" style={{ animationDelay: '1s' }}>
               <div className="flex items-center justify-between gap-6 mb-2">
                 <span className="text-3xl font-black text-white">100+</span>
-                <span className="material-symbols-outlined text-lime-400">mic</span>
+                <Mic size={24} className="text-lime-400" />
               </div>
               <p className="text-xs font-medium text-zinc-400 max-w-[120px] leading-tight">interview questions covered</p>
             </div>
@@ -89,14 +92,14 @@ export default function Hero({ onStart }) {
             <div className="absolute top-20 -right-8 bg-white rounded-3xl p-6 shadow-[0px_10px_30px_rgba(0,0,0,0.1)] border border-zinc-100 z-0 transform rotate-6 animate-float" style={{ animationDelay: '0.5s' }}>
               <div className="flex items-start justify-between gap-8 mb-3">
                 <span className="text-4xl font-headline font-black text-zinc-900">95%</span>
-                <span className="material-symbols-outlined bg-zinc-100 p-2 rounded-xl text-zinc-900">trending_up</span>
+                <span className="bg-zinc-100 p-2 rounded-xl text-zinc-900"><TrendingUp size={24} /></span>
               </div>
               <p className="text-xs font-bold text-zinc-500 max-w-[120px] leading-relaxed">of candidates feel more confident after practicing</p>
             </div>
 
             {/* Floating Small Video Portrait */}
             <div className="absolute bottom-20 -left-16 w-32 h-40 bg-zinc-800 rounded-2xl overflow-hidden shadow-[4px_4px_0px_#a3e635] border-4 border-zinc-900 z-20 animate-float" style={{ animationDelay: '2s' }}>
-              <img src="https://images.unsplash.com/photo-1543269865-cbf427effbad?auto=format&fit=crop&w=300&q=80" alt="Student" className="w-full h-full object-cover opacity-80" />
+              <img src="https://images.unsplash.com/photo-1543269865-cbf427effbad?auto=format&fit=crop&w=300&q=80" alt="Student" width={300} height={200} loading="lazy" className="w-full h-full object-cover opacity-80" />
               <div className="absolute bottom-2 left-0 w-full text-center">
                 <span className="text-[9px] bg-black/60 text-white px-2 py-1 rounded-full">What are your weaknesses?</span>
               </div>
@@ -104,28 +107,13 @@ export default function Hero({ onStart }) {
 
             {/* Floating Small Video Portrait 2 */}
             <div className="absolute top-1/2 -translate-y-1/2 -right-10 w-24 h-32 bg-white rounded-2xl overflow-hidden shadow-xl border-4 border-white z-20 animate-float" style={{ animationDelay: '1.5s' }}>
-              <img src="https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?auto=format&fit=crop&w=300&q=80" alt="Interviewer" className="w-full h-full object-cover" />
+              <img src="https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?auto=format&fit=crop&w=300&q=80" alt="Interviewer" width={300} height={200} loading="lazy" className="w-full h-full object-cover" />
             </div>
 
           </div>
 
         </div>
       </div>
-
-      {/* CSS Animations */}
-      <style dangerouslySetInnerHTML={{
-        __html: `
-        @keyframes shimmer {
-          100% { transform: translateX(100%); }
-        }
-        @keyframes float {
-          0%, 100% { transform: translateY(0px); }
-          50% { transform: translateY(-12px); }
-        }
-        .animate-float {
-          animation: float 5s ease-in-out infinite;
-        }
-      `}} />
     </section>
   )
 }

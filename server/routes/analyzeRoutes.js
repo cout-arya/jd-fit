@@ -1,306 +1,148 @@
 const express = require('express');
 const router = express.Router();
 const authMiddleware = require('../middleware/authMiddleware');
-const { getSessionTexts } = require('../controllers/analyzeController');
+const Session = require('../models/Session');
+const { getOwnedSession, getSessionTexts, saveResults } = require('../services/sessionService');
 const { calculateATSScore } = require('../services/atsScoringService');
 const { analyzeSkillGap } = require('../services/skillGapService');
 const { generateInterviewQuestions } = require('../services/interviewPrepService');
 const { generateSuggestions } = require('../services/suggestionService');
-const Session = require('../models/Session');
 const { getAnalysisCache, setAnalysisCache, TYPES } = require('../utils/analysisCache');
-const { getChatHistory } = require('../utils/chatCache');
+const { logger } = require('../utils/logger');
 
 // Protect all analysis routes
 router.use(authMiddleware);
 
 /**
  * GET /api/analyze/cached/:sessionId
- * Return all cached analysis data for a session (instant, no LLM calls).
- * Cache hierarchy: Redis (fast) → MongoDB (persistent fallback)
+ * Return all saved results for a session (instant, no LLM calls).
  */
 router.get('/cached/:sessionId', async (req, res) => {
     try {
-        const { sessionId } = req.params;
-        const userId = req.user.id;
-
-        // ── 1. Try Redis first for all three analysis types ──────────────────
-        const [redisAts, redisSkill, redisInterview, redisChatRaw] = await Promise.all([
-            getAnalysisCache(sessionId, TYPES.ats),
-            getAnalysisCache(sessionId, TYPES.skillGap),
-            getAnalysisCache(sessionId, TYPES.interview),
-            getChatHistory(sessionId),
-        ]);
-
-        const allFromRedis = redisAts || redisSkill || redisInterview || redisChatRaw;
-
-        if (allFromRedis) {
-            // At least some Redis data available — still need Mongo for any missing pieces
-            // and to verify ownership.
-            const session = await Session.findOne({ sessionId })
-                .select('userId files cachedAtsData cachedSkillGapData cachedInterviewData conversationHistory suggestions');
-
-            if (!session || session.userId.toString() !== userId.toString()) {
-                return res.status(404).json({ error: 'Session not found or access denied' });
-            }
-
-            // Extract raw texts from session files for cover letter etc.
-            let resumeText = null;
-            let jdText = null;
-            if (session.files) {
-                for (const file of session.files) {
-                    if (file.type === 'resume' && file.text) resumeText = file.text;
-                    if (file.type === 'jd' && file.text) jdText = file.text;
-                }
-            }
-
-            return res.json({
-                atsData: redisAts || session.cachedAtsData || null,
-                skillGapData: redisSkill || session.cachedSkillGapData || null,
-                interviewData: redisInterview || session.cachedInterviewData || null,
-                conversationHistory: redisChatRaw || (session.conversationHistory || []).map(h => ({
-                    role: h.role,
-                    content: h.content
-                })),
-                suggestionsData: session.suggestions && session.suggestions.length > 0 ? { suggestions: session.suggestions } : null,
-                coverLetter: session.coverLetter || null,
-                resumeText,
-                jdText,
-                source: 'redis',
-            });
-        }
-
-        // ── 2. Redis miss — fall back to MongoDB ─────────────────────────────
-        const session = await Session.findOne({ sessionId });
-        if (!session || session.userId.toString() !== userId.toString()) {
+        const session = await getOwnedSession(req.params.sessionId, req.user.id);
+        if (!session) {
             return res.status(404).json({ error: 'Session not found or access denied' });
         }
 
-        // Extract raw texts from session files for cover letter etc.
-        let resumeText = null;
-        let jdText = null;
-        if (session.files) {
-            for (const file of session.files) {
-                if (file.type === 'resume' && file.text) resumeText = file.text;
-                if (file.type === 'jd' && file.text) jdText = file.text;
-            }
-        }
+        // Opening a session moves it to the top of the history.
+        await Session.updateOne({ _id: session._id }, { lastActiveAt: new Date() });
 
         res.json({
-            atsData: session.cachedAtsData || null,
-            skillGapData: session.cachedSkillGapData || null,
-            interviewData: session.cachedInterviewData || null,
-            suggestionsData: session.suggestions && session.suggestions.length > 0 ? { suggestions: session.suggestions } : null,
-            coverLetter: session.coverLetter || null,
-            conversationHistory: (session.conversationHistory || []).map(h => ({
-                role: h.role,
-                content: h.content
-            })),
-            resumeText,
-            jdText,
-            source: 'mongodb',
+            atsData: session.cachedAtsData,
+            skillGapData: session.cachedSkillGapData,
+            interviewData: session.cachedInterviewData,
+            suggestionsData: session.suggestions.length > 0 ? { suggestions: session.suggestions } : null,
+            coverLetter: session.coverLetter,
+            conversationHistory: session.conversationHistory.map(({ role, content }) => ({ role, content })),
         });
-
     } catch (error) {
-        console.error('Cached data fetch error:', error);
+        logger.error({ err: error }, 'Cached data fetch error');
         res.status(500).json({ error: 'Failed to fetch cached data' });
     }
 });
 
 /**
- * POST /api/analyze/score
- * Calculate ATS score for resume vs job description.
- * Cache hierarchy: Redis → MongoDB → LLM (generate + cache both)
+ * Build a handler for a cached analysis.
+ * Cache hierarchy: Redis → MongoDB → generate via LLM and save to both.
+ * Body: { sessionId, forceRefresh? }
+ *
+ * @param {Object} config
+ * @param {string} config.type - Redis cache type
+ * @param {string} config.field - Session field holding the saved result
+ * @param {(resumeText: string, jdText: string) => Promise<Object>} config.generate
+ * @param {string} config.failureMessage
  */
-router.post('/score', async (req, res) => {
-    try {
-        const { sessionId, forceRefresh } = req.body;
-        const userId = req.user.id;
-
-        if (!sessionId) {
-            return res.status(400).json({ error: 'Session ID is required' });
-        }
-
-        // ── 1. Redis fast path ────────────────────────────────────────────────
-        if (!forceRefresh) {
-            const redisResult = await getAnalysisCache(sessionId, TYPES.ats);
-            if (redisResult) {
-                console.log(`[ATS] Redis HIT for session ${sessionId}`);
-                return res.json(redisResult);
+function createAnalysisHandler({ type, field, generate, failureMessage }) {
+    return async (req, res) => {
+        try {
+            const { sessionId, forceRefresh } = req.body;
+            if (!sessionId) {
+                return res.status(400).json({ error: 'Session ID is required' });
             }
-        }
 
-        // ── 2. MongoDB fallback ───────────────────────────────────────────────
-        if (!forceRefresh) {
-            const session = await Session.findOne({ sessionId });
-            if (session && session.userId.toString() === userId.toString() && session.cachedAtsData) {
-                console.log(`[ATS] MongoDB cache HIT for session ${sessionId}`);
-                // Backfill Redis for faster subsequent reads
-                await setAnalysisCache(sessionId, TYPES.ats, session.cachedAtsData);
-                return res.json(session.cachedAtsData);
+            // Verifies ownership, so it must run before any cache lookup.
+            const texts = await getSessionTexts(sessionId, req.user.id);
+            if (!texts) {
+                return res.status(404).json({ error: 'Session not found or access denied' });
             }
+
+            const { resumeText, jdText, docIds } = texts;
+            if (!resumeText || !jdText) {
+                return res.status(400).json({
+                    error: 'Both resume and job description must be uploaded first'
+                });
+            }
+
+            if (!forceRefresh) {
+                const cached = await getAnalysisCache(sessionId, type);
+                if (cached) return res.json(cached);
+
+                const saved = await Session.findOne({ sessionId }).select(field).lean();
+                if (saved?.[field]) {
+                    // Backfill Redis for faster subsequent reads
+                    await setAnalysisCache(sessionId, type, saved[field]);
+                    return res.json(saved[field]);
+                }
+            }
+
+            const result = await generate(resumeText, jdText);
+
+            // Don't save estimates made while the AI was unavailable, so the next
+            // visit tries again.
+            if (!result.degraded && await saveResults(sessionId, docIds, { [field]: result })) {
+                await setAnalysisCache(sessionId, type, result);
+            }
+
+            res.json(result);
+        } catch (error) {
+            logger.error({ err: error }, failureMessage);
+            res.status(500).json({ error: failureMessage });
         }
+    };
+}
 
-        // ── 3. Generate via LLM ───────────────────────────────────────────────
-        const texts = await getSessionTexts(sessionId, userId);
-        if (!texts) {
-            return res.status(404).json({ error: 'Session not found or access denied' });
-        }
+/** POST /api/analyze/score — ATS score for resume vs job description. */
+router.post('/score', createAnalysisHandler({
+    type: TYPES.ats,
+    field: 'cachedAtsData',
+    generate: calculateATSScore,
+    failureMessage: 'Failed to calculate ATS score',
+}));
 
-        const { resumeText, jdText } = texts;
-        if (!resumeText || !jdText) {
-            return res.status(400).json({
-                error: 'Both resume and job description must be uploaded before scoring'
-            });
-        }
+/** POST /api/analyze/skills — skill gaps between resume and job description. */
+router.post('/skills', createAnalysisHandler({
+    type: TYPES.skillGap,
+    field: 'cachedSkillGapData',
+    generate: analyzeSkillGap,
+    failureMessage: 'Failed to analyze skill gaps',
+}));
 
-        const result = await calculateATSScore(resumeText, jdText);
-
-        // ── 4. Dual write: Redis + MongoDB ────────────────────────────────────
-        await Promise.all([
-            setAnalysisCache(sessionId, TYPES.ats, result),
-            Session.updateOne(
-                { sessionId },
-                { $set: { cachedAtsData: result, lastActiveAt: new Date() } }
-            ),
-        ]);
-
-        res.json(result);
-
-    } catch (error) {
-        console.error('ATS scoring error:', error);
-        res.status(500).json({ error: 'Failed to calculate ATS score' });
-    }
-});
+/** POST /api/analyze/interview-prep — interview questions based on resume and JD. */
+router.post('/interview-prep', createAnalysisHandler({
+    type: TYPES.interview,
+    field: 'cachedInterviewData',
+    generate: generateInterviewQuestions,
+    failureMessage: 'Failed to generate interview questions',
+}));
 
 /**
- * POST /api/analyze/skills
- * Analyze skill gaps between resume and job description.
- * Cache hierarchy: Redis → MongoDB → LLM (generate + cache both)
+ * Collect the matched and missing skills from the saved analyses, if there are any.
  */
-router.post('/skills', async (req, res) => {
-    try {
-        const { sessionId, forceRefresh } = req.body;
-        const userId = req.user.id;
+async function getKnownSkills(sessionId) {
+    const saved = await Session.findOne({ sessionId })
+        .select('cachedAtsData.details cachedSkillGapData')
+        .lean();
+    const keywords = saved?.cachedAtsData?.details;
+    const skillGap = saved?.cachedSkillGapData;
 
-        if (!sessionId) {
-            return res.status(400).json({ error: 'Session ID is required' });
-        }
-
-        // ── 1. Redis fast path ────────────────────────────────────────────────
-        if (!forceRefresh) {
-            const redisResult = await getAnalysisCache(sessionId, TYPES.skillGap);
-            if (redisResult) {
-                console.log(`[SkillGap] Redis HIT for session ${sessionId}`);
-                return res.json(redisResult);
-            }
-        }
-
-        // ── 2. MongoDB fallback ───────────────────────────────────────────────
-        if (!forceRefresh) {
-            const session = await Session.findOne({ sessionId });
-            if (session && session.userId.toString() === userId.toString() && session.cachedSkillGapData) {
-                console.log(`[SkillGap] MongoDB cache HIT for session ${sessionId}`);
-                await setAnalysisCache(sessionId, TYPES.skillGap, session.cachedSkillGapData);
-                return res.json(session.cachedSkillGapData);
-            }
-        }
-
-        // ── 3. Generate via LLM ───────────────────────────────────────────────
-        const texts = await getSessionTexts(sessionId, userId);
-        if (!texts) {
-            return res.status(404).json({ error: 'Session not found or access denied' });
-        }
-
-        const { resumeText, jdText } = texts;
-        if (!resumeText || !jdText) {
-            return res.status(400).json({
-                error: 'Both resume and job description must be uploaded before analysis'
-            });
-        }
-
-        const result = await analyzeSkillGap(resumeText, jdText);
-
-        // ── 4. Dual write: Redis + MongoDB ────────────────────────────────────
-        await Promise.all([
-            setAnalysisCache(sessionId, TYPES.skillGap, result),
-            Session.updateOne(
-                { sessionId },
-                { $set: { cachedSkillGapData: result, lastActiveAt: new Date() } }
-            ),
-        ]);
-
-        res.json(result);
-
-    } catch (error) {
-        console.error('Skill gap analysis error:', error);
-        res.status(500).json({ error: 'Failed to analyze skill gaps' });
-    }
-});
-
-/**
- * POST /api/analyze/interview-prep
- * Generate interview questions based on resume and JD.
- * Cache hierarchy: Redis → MongoDB → LLM (generate + cache both)
- */
-router.post('/interview-prep', async (req, res) => {
-    try {
-        const { sessionId, forceRefresh } = req.body;
-        const userId = req.user.id;
-
-        if (!sessionId) {
-            return res.status(400).json({ error: 'Session ID is required' });
-        }
-
-        // ── 1. Redis fast path ────────────────────────────────────────────────
-        if (!forceRefresh) {
-            const redisResult = await getAnalysisCache(sessionId, TYPES.interview);
-            if (redisResult) {
-                console.log(`[InterviewPrep] Redis HIT for session ${sessionId}`);
-                return res.json(redisResult);
-            }
-        }
-
-        // ── 2. MongoDB fallback ───────────────────────────────────────────────
-        if (!forceRefresh) {
-            const session = await Session.findOne({ sessionId });
-            if (session && session.userId.toString() === userId.toString() && session.cachedInterviewData) {
-                console.log(`[InterviewPrep] MongoDB cache HIT for session ${sessionId}`);
-                await setAnalysisCache(sessionId, TYPES.interview, session.cachedInterviewData);
-                return res.json(session.cachedInterviewData);
-            }
-        }
-
-        // ── 3. Generate via LLM ───────────────────────────────────────────────
-        const texts = await getSessionTexts(sessionId, userId);
-        if (!texts) {
-            return res.status(404).json({ error: 'Session not found or access denied' });
-        }
-
-        const { resumeText, jdText } = texts;
-        if (!resumeText || !jdText) {
-            return res.status(400).json({
-                error: 'Both resume and job description must be uploaded before generating questions'
-            });
-        }
-
-        const result = await generateInterviewQuestions(resumeText, jdText);
-
-        // ── 4. Dual write: Redis + MongoDB ────────────────────────────────────
-        await Promise.all([
-            setAnalysisCache(sessionId, TYPES.interview, result),
-            Session.updateOne(
-                { sessionId },
-                { $set: { cachedInterviewData: result, lastActiveAt: new Date() } }
-            ),
-        ]);
-
-        res.json(result);
-
-    } catch (error) {
-        console.error('Interview prep error:', error);
-        res.status(500).json({ error: 'Failed to generate interview questions' });
-    }
-});
+    return {
+        matched: [...new Set([...(skillGap?.matched || []), ...(keywords?.matchedKeywords || [])])],
+        missing: [...new Set([
+            ...(skillGap?.missing || []).map(item => item.skill),
+            ...(keywords?.missingKeywords || []),
+        ])],
+    };
+}
 
 /**
  * POST /api/analyze/suggestions
@@ -308,81 +150,58 @@ router.post('/interview-prep', async (req, res) => {
  */
 router.post('/suggestions', async (req, res) => {
     try {
-        const { sessionId, matchedSkills, missingSkills } = req.body;
-        const userId = req.user.id;
-
+        const { sessionId } = req.body;
         if (!sessionId) {
             return res.status(400).json({ error: 'Session ID is required' });
         }
 
-        const texts = await getSessionTexts(sessionId, userId);
+        const texts = await getSessionTexts(sessionId, req.user.id);
         if (!texts) {
             return res.status(404).json({ error: 'Session not found or access denied' });
         }
 
-        const { resumeText, jdText } = texts;
+        const { resumeText, jdText, docIds } = texts;
         if (!resumeText || !jdText) {
-            return res.status(400).json({ error: `Backend validation failed: resumeText length is ${resumeText ? resumeText.length : 0}, jdText length is ${jdText ? jdText.length : 0}. Please upload valid documents containing readable text.` });
+            return res.status(400).json({
+                error: 'Both resume and job description must be uploaded first'
+            });
         }
 
-        // Verify session ownership
-        const session = await Session.findOne({ sessionId });
-        if (!session || session.userId.toString() !== userId.toString()) {
-            return res.status(404).json({ error: 'Session not found or access denied' });
+        const { matched, missing } = await getKnownSkills(sessionId);
+        const { suggestions, totalCount, failed } = await generateSuggestions(resumeText, jdText, matched, missing);
+        if (failed) {
+            return res.status(502).json({ error: 'The AI service is unavailable right now. Please try again.' });
         }
 
-        const sanitizeSkills = (value) => (Array.isArray(value) ? value : [])
-            .filter(skill => typeof skill === 'string' && skill.trim().length > 0)
-            .map(skill => skill.trim().slice(0, 100))
-            .slice(0, 50);
-
-        const result = await generateSuggestions(
-            resumeText,
-            jdText,
-            sanitizeSkills(matchedSkills),
-            sanitizeSkills(missingSkills)
-        );
-
-        // Persist suggestions to session
-        await Session.updateOne(
-            { sessionId },
-            { $set: { suggestions: result.suggestions, lastActiveAt: new Date() } }
-        );
-
-        res.json(result);
+        await saveResults(sessionId, docIds, { suggestions });
+        res.json({ suggestions, totalCount });
 
     } catch (error) {
-        console.error('Suggestion generation error:', error);
+        logger.error({ err: error }, 'Suggestion generation error');
         res.status(500).json({ error: 'Failed to generate suggestions' });
     }
 });
 
 /**
  * PATCH /api/analyze/suggestions/:sessionId/:suggestionId
- * Toggle accepted status of a suggestion.
+ * Mark a suggestion as accepted (the user copied it).
  */
 router.patch('/suggestions/:sessionId/:suggestionId', async (req, res) => {
     try {
         const { sessionId, suggestionId } = req.params;
-        const userId = req.user.id;
 
-        const session = await Session.findOne({ sessionId });
-        if (!session || session.userId.toString() !== userId.toString()) {
-            return res.status(404).json({ error: 'Session not found or access denied' });
-        }
-
-        const suggestion = session.suggestions.find(s => s.id === suggestionId);
-        if (!suggestion) {
+        const { matchedCount } = await Session.updateOne(
+            { sessionId, userId: req.user.id, 'suggestions.id': suggestionId },
+            { $set: { 'suggestions.$.accepted': true } }
+        );
+        if (!matchedCount) {
             return res.status(404).json({ error: 'Suggestion not found' });
         }
 
-        suggestion.accepted = !suggestion.accepted;
-        await session.save();
-
-        res.json({ success: true, accepted: suggestion.accepted });
+        res.json({ success: true, accepted: true });
 
     } catch (error) {
-        console.error('Suggestion toggle error:', error);
+        logger.error({ err: error }, 'Suggestion update error');
         res.status(500).json({ error: 'Failed to update suggestion' });
     }
 });

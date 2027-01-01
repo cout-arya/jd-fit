@@ -3,11 +3,12 @@ npm-debug.log*
 .env
 .env.*
 
+# Runtime data (contains user documents — never bake into an image)
+data
+
 # Test files — not needed in production image
 __tests__
 coverage
-test_redis_e2e.js
-*.test.js
 
 # Dev artifacts
 .git

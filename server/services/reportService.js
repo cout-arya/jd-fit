@@ -1,4 +1,5 @@
 const PDFDocument = require('pdfkit');
+const { toPdfText } = require('../utils/pdfText');
 
 /**
  * Report Generation Service
@@ -54,10 +55,10 @@ function generateReport(data) {
        .fillColor(COLORS.bodyText);
 
     if (data.resumeFilename) {
-        doc.text(`Resume: ${data.resumeFilename}`, { continued: false });
+        doc.text(`Resume: ${toPdfText(data.resumeFilename)}`);
     }
     if (data.jdFilename) {
-        doc.text(`Job Description: ${data.jdFilename}`, { continued: false });
+        doc.text(`Job Description: ${toPdfText(data.jdFilename)}`);
     }
     doc.text(`Generated: ${new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })}`);
 
@@ -96,11 +97,11 @@ function generateReport(data) {
             const details = data.atsScore.details;
             if (details.matchedKeywords && details.matchedKeywords.length > 0) {
                 doc.fontSize(9).fillColor(COLORS.success);
-                doc.text(`✓ Matched: ${details.matchedKeywords.join(', ')}`);
+                doc.text(`Matched: ${toPdfText(details.matchedKeywords.join(', '))}`);
             }
             if (details.missingKeywords && details.missingKeywords.length > 0) {
                 doc.fontSize(9).fillColor(COLORS.danger);
-                doc.text(`✗ Missing: ${details.missingKeywords.join(', ')}`);
+                doc.text(`Missing: ${toPdfText(details.missingKeywords.join(', '))}`);
             }
         }
 
@@ -108,7 +109,7 @@ function generateReport(data) {
         if (data.atsScore.summary) {
             doc.moveDown(0.5);
             doc.fontSize(10).fillColor(COLORS.bodyText);
-            doc.text(data.atsScore.summary, { align: 'left' });
+            doc.text(toPdfText(data.atsScore.summary));
         }
 
         doc.moveDown(0.5);
@@ -131,7 +132,7 @@ function generateReport(data) {
             doc.fontSize(9).fillColor(COLORS.success);
             doc.text('Matched Skills:');
             data.skillGap.matched.forEach(skill => {
-                doc.text(`  ✓ ${skill}`);
+                doc.text(`  • ${toPdfText(skill)}`);
             });
             doc.moveDown(0.3);
         }
@@ -142,8 +143,8 @@ function generateReport(data) {
             doc.text('Partial Matches:');
             data.skillGap.partial.forEach(p => {
                 const jd = typeof p === 'string' ? p : p.jdSkill;
-                const resume = typeof p === 'string' ? '' : ` → ${p.resumeSkill}`;
-                doc.text(`  ~ ${jd}${resume}`);
+                const resume = typeof p === 'string' ? '' : ` (you have: ${p.resumeSkill})`;
+                doc.text(`  • ${toPdfText(jd + resume)}`);
             });
             doc.moveDown(0.3);
         }
@@ -155,7 +156,7 @@ function generateReport(data) {
             data.skillGap.missing.forEach(m => {
                 const skill = typeof m === 'string' ? m : m.skill;
                 const suggestion = typeof m === 'object' && m.suggestion ? ` — ${m.suggestion}` : '';
-                doc.text(`  ✗ ${skill}${suggestion}`);
+                doc.text(`  • ${toPdfText(skill + suggestion)}`);
             });
         }
 
@@ -173,14 +174,14 @@ function generateReport(data) {
             if (doc.y > 700) doc.addPage();
 
             doc.fontSize(10).fillColor(COLORS.darkText);
-            doc.text(`${idx + 1}. ${q.question}`, { continued: false });
+            doc.text(`${idx + 1}. ${toPdfText(q.question)}`);
 
             doc.fontSize(8).fillColor(COLORS.gray);
-            doc.text(`   [${q.type}] [${q.difficulty}]`);
+            doc.text(`   [${toPdfText(q.type)}] [${toPdfText(q.difficulty)}]`);
 
             if (q.suggestedAnswer) {
                 doc.fontSize(8).fillColor(COLORS.bodyText);
-                doc.text(`   Strategy: ${q.suggestedAnswer}`, { indent: 12 });
+                doc.text(`   Strategy: ${toPdfText(q.suggestedAnswer)}`, { indent: 12 });
             }
             doc.moveDown(0.3);
         });
@@ -201,7 +202,7 @@ function generateReport(data) {
 
             if (msg.role === 'user') {
                 doc.fontSize(9).fillColor(COLORS.primary);
-                doc.text(`Q: ${msg.content}`, { continued: false });
+                doc.text(`Q: ${toPdfText(msg.content)}`);
             } else if (msg.role === 'assistant') {
                 // Strip markdown formatting for PDF
                 const plainText = msg.content
@@ -212,7 +213,7 @@ function generateReport(data) {
                     .replace(/\n{3,}/g, '\n\n');
 
                 doc.fontSize(9).fillColor(COLORS.bodyText);
-                doc.text(`A: ${plainText}`, { continued: false });
+                doc.text(`A: ${toPdfText(plainText)}`);
                 doc.moveDown(0.3);
             }
         });

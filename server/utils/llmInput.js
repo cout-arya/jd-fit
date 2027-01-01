@@ -12,10 +12,11 @@ const LIMITS = {
     question: 2000,
     historyMessage: 4000,
     personalNotes: 300,
+    shortField: 200, // company name, job title
 };
 
 /**
- * Convert any value to a string and truncate it to `max` characters.
+ * Truncate a string to `max` characters. Anything that is not a string becomes ''.
  * @param {*} value
  * @param {number} max
  * @returns {string}

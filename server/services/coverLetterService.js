@@ -1,7 +1,7 @@
-const axios = require('axios');
 const PDFDocument = require('pdfkit');
+const { streamChatCompletion } = require('../utils/llmClient');
 const { LIMITS, clampText } = require('../utils/llmInput');
-const { getModel } = require('../utils/llmConfig');
+const { toPdfText } = require('../utils/pdfText');
 
 /**
  * Cover Letter Service
@@ -29,8 +29,8 @@ ${clampText(resumeText, LIMITS.resume)}
 JOB DESCRIPTION:
 ${clampText(jobDescription, LIMITS.jd)}
 
-COMPANY: ${companyName || 'the hiring company'}
-ROLE: ${jobTitle || 'the advertised position'}
+COMPANY: ${clampText(companyName, LIMITS.shortField) || 'the hiring company'}
+ROLE: ${clampText(jobTitle, LIMITS.shortField) || 'the advertised position'}
 PERSONAL NOTES FROM CANDIDATE: ${clampText(personalNotes, LIMITS.personalNotes) || 'None provided'}
 
 TONE INSTRUCTION:
@@ -45,41 +45,22 @@ RULES:
 
 /**
  * Generate cover letter via streaming LLM call.
- * Returns the axios response for streaming.
- * @returns {Object} Axios response with data stream
+ * @returns {Promise<import('stream').Readable>} Provider SSE stream
  */
-async function generateCoverLetterStream(resumeText, jobDescription, companyName, jobTitle, tone, personalNotes) {
-    const prompt = buildPrompt(resumeText, jobDescription, companyName, jobTitle, tone, personalNotes);
-
-    const response = await axios.post(
-        'https://openrouter.ai/api/v1/chat/completions',
-        {
-            model: getModel(),
-                max_tokens: 1500,
-            messages: [
-                { role: 'system', content: 'You are an expert cover letter writer. Write only the cover letter body.' },
-                { role: 'user', content: prompt }
-            ],
-            temperature: 0.6,
-            stream: true
-        },
-        {
-            headers: {
-                'Authorization': `Bearer ${process.env.OPENROUTER_API_KEY}`,
-                'HTTP-Referer': process.env.APP_URL || 'http://localhost:5000',
-                'X-Title': 'Resume Analyzer'
-            },
-            responseType: 'stream'
-        }
-    );
-
-    return response;
+function generateCoverLetterStream(resumeText, jobDescription, companyName, jobTitle, tone, personalNotes) {
+    return streamChatCompletion({
+        messages: [
+            { role: 'system', content: 'You are an expert cover letter writer. Write only the cover letter body.' },
+            { role: 'user', content: buildPrompt(resumeText, jobDescription, companyName, jobTitle, tone, personalNotes) }
+        ],
+        temperature: 0.6
+    });
 }
 
 /**
  * Generate a cover letter PDF using PDFKit.
  * @param {string} text - The cover letter text
- * @param {Object} metadata - { companyName, jobTitle, tone }
+ * @param {Object} metadata - { companyName, jobTitle }
  * @returns {PDFDocument} Pipeable PDF stream
  */
 function generateCoverLetterPDF(text, metadata = {}) {
@@ -103,13 +84,13 @@ function generateCoverLetterPDF(text, metadata = {}) {
     if (metadata.companyName) {
         doc.fontSize(11)
             .fillColor('#374151')
-            .text(metadata.companyName);
+            .text(toPdfText(metadata.companyName));
     }
 
     if (metadata.jobTitle) {
         doc.fontSize(11)
             .fillColor('#374151')
-            .text(`Re: ${metadata.jobTitle}`);
+            .text(`Re: ${toPdfText(metadata.jobTitle)}`);
     }
 
     doc.moveDown(1.5);
@@ -117,7 +98,7 @@ function generateCoverLetterPDF(text, metadata = {}) {
     // Body
     doc.fontSize(11)
         .fillColor('#111827')
-        .text(text, {
+        .text(toPdfText(text), {
             lineGap: 4,
             paragraphGap: 8,
             align: 'left'

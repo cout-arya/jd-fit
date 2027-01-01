@@ -1,188 +1,43 @@
-const axios = require('axios');
-const fs = require('fs');
-const path = require('path');
-const { v4: uuidv4 } = require('uuid');
+const DocumentIndex = require('../models/DocumentIndex');
+const { createEmbeddings } = require('./llmClient');
 
-const VECTORS_FILE = path.join(__dirname, '../data/vectors.json');
+/**
+ * Semantic search over uploaded documents.
+ *
+ * Documents are indexed when they are first searched, not on upload: most of
+ * the app works on the plain text, and uploads keep working while the AI
+ * service is down. The index lives in MongoDB, so servers hold no state.
+ */
 
-class VectorStore {
-    constructor() {
-        this.vectors = [];
-        this.loadVectors();
-    }
+const CHUNK_MAX_CHARS = 500;
+const MAX_CHUNKS = 400; // about 200,000 characters
 
-    loadVectors() {
-        try {
-            if (fs.existsSync(VECTORS_FILE)) {
-                const data = fs.readFileSync(VECTORS_FILE, 'utf8');
-                this.vectors = JSON.parse(data);
-            } else {
-                // Ensure directory exists
-                const dir = path.dirname(VECTORS_FILE);
-                if (!fs.existsSync(dir)) {
-                    fs.mkdirSync(dir, { recursive: true });
-                }
-                this.vectors = [];
-            }
-        } catch (error) {
-            console.error('Error loading vectors:', error);
-            this.vectors = [];
+/**
+ * Split long text into retrieval chunks.
+ * Paragraphs are kept together when possible; oversized paragraphs
+ * (common for PDFs that were extracted as a single block) are split by
+ * words so no chunk exceeds `maxChars`.
+ */
+function chunkText(text, maxChars = CHUNK_MAX_CHARS) {
+    const pieces = text
+        .split(/\n\n+/)
+        .map(paragraph => paragraph.trim())
+        .filter(Boolean)
+        .flatMap(paragraph => splitLongParagraph(paragraph, maxChars));
+
+    const chunks = [];
+    let current = '';
+    for (const piece of pieces) {
+        const candidate = current ? `${current}\n\n${piece}` : piece;
+        if (current && candidate.length > maxChars) {
+            chunks.push(current);
+            current = piece;
+        } else {
+            current = candidate;
         }
     }
-
-    saveVectors() {
-        try {
-            fs.writeFileSync(VECTORS_FILE, JSON.stringify(this.vectors, null, 2));
-        } catch (error) {
-            console.error('Error saving vectors:', error);
-        }
-    }
-
-    async addDocument(docId, text, type) {
-        const chunks = this.chunkText(text);
-        const embeddings = await this.getEmbeddings(chunks);
-
-        const docEntry = {
-            documentId: docId,
-            type,
-            chunks: chunks.map((chunk, i) => ({
-                id: uuidv4(),
-                text: chunk,
-                embedding: embeddings[i],
-                metadata: {
-                    chunkIndex: i
-                }
-            })),
-            createdAt: new Date().toISOString()
-        };
-
-        // Remove existing document if exists (update)
-        this.vectors = this.vectors.filter(d => d.documentId !== docId);
-        this.vectors.push(docEntry);
-        this.saveVectors();
-
-        return docEntry;
-    }
-
-    /**
-     * Split long text into retrieval chunks.
-     * Paragraphs are kept together when possible; oversized paragraphs
-     * (common for PDFs that were extracted as a single block) are split by
-     * words so no chunk exceeds `maxChars`.
-     */
-    chunkText(text, maxChars = 500) {
-        const paragraphs = String(text || '')
-            .split(/\n\n+/)
-            .map(paragraph => paragraph.trim())
-            .filter(Boolean);
-
-        const chunks = [];
-        let currentChunk = '';
-
-        const flush = () => {
-            if (currentChunk.trim()) chunks.push(currentChunk.trim());
-            currentChunk = '';
-        };
-
-        for (const paragraph of paragraphs) {
-            const pieces = splitLongParagraph(paragraph, maxChars);
-            for (const piece of pieces) {
-                const extraSeparator = currentChunk ? 2 : 0;
-                if (currentChunk && currentChunk.length + extraSeparator + piece.length > maxChars) {
-                    flush();
-                }
-                currentChunk += (currentChunk ? '\n\n' : '') + piece;
-            }
-        }
-        flush();
-
-        return chunks.length > 0 ? chunks : [String(text || '')];
-    }
-
-    /**
-     * Remove a document (and all of its chunks) from the store.
-     * Used when a session is deleted or a file of the same type is replaced.
-     * @param {string[]} docIds
-     */
-    removeDocuments(docIds = []) {
-        if (!Array.isArray(docIds) || docIds.length === 0) return 0;
-        const idSet = new Set(docIds);
-        const before = this.vectors.length;
-        this.vectors = this.vectors.filter(doc => !idSet.has(doc.documentId));
-        const removed = before - this.vectors.length;
-        if (removed > 0) this.saveVectors();
-        return removed;
-    }
-
-    async getEmbeddings(texts) {
-        if (!texts.length) return [];
-
-        try {
-            const response = await axios.post(
-                'https://openrouter.ai/api/v1/embeddings',
-                {
-                    model: 'openai/text-embedding-3-small',
-                    input: texts
-                },
-                {
-                    headers: {
-                        'Authorization': `Bearer ${process.env.OPENROUTER_API_KEY}`,
-                        'HTTP-Referer': process.env.APP_URL || 'http://localhost:5000',
-                        'X-Title': 'Resume Analyzer'
-                    }
-                }
-            );
-
-            // OpenRouter/OpenAI returns data in order
-            return response.data.data.map(item => item.embedding);
-        } catch (error) {
-            console.error('Error fetching embeddings:', error.response?.data || error.message);
-            throw new Error('Failed to generate embeddings');
-        }
-    }
-
-    async search(query, filterDocIds = [], k = 3) {
-        try {
-            // 1. Get query embedding
-            const [queryEmbedding] = await this.getEmbeddings([query]);
-
-            // 2. Gather all relevant chunks
-            let allChunks = [];
-            for (const doc of this.vectors) {
-                if (filterDocIds.length > 0 && !filterDocIds.includes(doc.documentId)) {
-                    continue;
-                }
-                allChunks = allChunks.concat(doc.chunks.map(c => ({
-                    ...c,
-                    docType: doc.type,
-                    docId: doc.documentId
-                })));
-            }
-
-            // 3. Calculate cosine similarity
-            const scoredChunks = allChunks.map(chunk => ({
-                ...chunk,
-                score: this.cosineSimilarity(chunk.embedding, queryEmbedding)
-            }));
-
-            // 4. Sort and return top-k
-            return scoredChunks
-                .sort((a, b) => b.score - a.score)
-                .slice(0, k);
-
-        } catch (error) {
-            console.error('Search error:', error);
-            throw error;
-        }
-    }
-
-    cosineSimilarity(vecA, vecB) {
-        const dotProduct = vecA.reduce((sum, a, i) => sum + a * vecB[i], 0);
-        const magA = Math.sqrt(vecA.reduce((sum, a) => sum + a * a, 0));
-        const magB = Math.sqrt(vecB.reduce((sum, b) => sum + b * b, 0));
-        if (magA === 0 || magB === 0) return 0;
-        return dotProduct / (magA * magB);
-    }
+    if (current) chunks.push(current);
+    return chunks;
 }
 
 /**
@@ -191,11 +46,10 @@ class VectorStore {
 function splitLongParagraph(paragraph, maxChars) {
     if (paragraph.length <= maxChars) return [paragraph];
 
-    const words = paragraph.split(/\s+/);
     const pieces = [];
     let current = '';
 
-    for (const word of words) {
+    for (const word of paragraph.split(/\s+/)) {
         const candidate = current ? `${current} ${word}` : word;
         if (candidate.length > maxChars && current) {
             pieces.push(current);
@@ -208,4 +62,72 @@ function splitLongParagraph(paragraph, maxChars) {
     return pieces;
 }
 
-module.exports = new VectorStore();
+function toBuffer(embedding) {
+    return Buffer.from(new Float32Array(embedding).buffer);
+}
+
+function fromBuffer(buffer) {
+    // Copied, because a Float32Array needs memory aligned to 4 bytes.
+    return new Float32Array(new Uint8Array(buffer).buffer);
+}
+
+async function indexDocument({ docId, type, text }) {
+    const chunks = chunkText(text).slice(0, MAX_CHUNKS);
+    const embeddings = await createEmbeddings(chunks);
+    const entry = {
+        docId,
+        type,
+        chunks: chunks.map((chunk, i) => ({ text: chunk, embedding: toBuffer(embeddings[i]) })),
+        lastUsedAt: new Date(),
+    };
+    await DocumentIndex.replaceOne({ docId }, entry, { upsert: true });
+    return entry;
+}
+
+/** Load the index entries of the given files, creating the missing ones. */
+async function loadIndex(files) {
+    const docIds = files.map(file => file.docId);
+    const existing = await DocumentIndex.find({ docId: { $in: docIds } });
+    await DocumentIndex.updateMany({ docId: { $in: docIds } }, { lastUsedAt: new Date() });
+
+    const missing = files.filter(file => file.text && !existing.some(entry => entry.docId === file.docId));
+    return [...existing, ...await Promise.all(missing.map(indexDocument))];
+}
+
+/**
+ * Return the `k` chunks most similar to the query.
+ * @param {string} query
+ * @param {Array<{docId: string, type: string, text: string}>} files - Documents to search
+ * @returns {Promise<Array<{text: string, docType: string, score: number}>>}
+ */
+async function search(query, files, k = 3) {
+    const [index, [queryEmbedding]] = await Promise.all([loadIndex(files), createEmbeddings([query])]);
+
+    return index
+        .flatMap(({ type, chunks }) => chunks.map(chunk => ({
+            text: chunk.text,
+            docType: type,
+            score: cosineSimilarity(fromBuffer(chunk.embedding), queryEmbedding),
+        })))
+        .sort((a, b) => b.score - a.score)
+        .slice(0, k);
+}
+
+/**
+ * Remove documents from the index.
+ * Used when a session is deleted or a file is replaced.
+ * @param {string[]} docIds
+ */
+async function removeDocuments(docIds) {
+    await DocumentIndex.deleteMany({ docId: { $in: docIds } });
+}
+
+function cosineSimilarity(vecA, vecB) {
+    const dotProduct = vecA.reduce((sum, a, i) => sum + a * vecB[i], 0);
+    const magA = Math.sqrt(vecA.reduce((sum, a) => sum + a * a, 0));
+    const magB = Math.sqrt(vecB.reduce((sum, b) => sum + b * b, 0));
+    if (magA === 0 || magB === 0) return 0;
+    return dotProduct / (magA * magB);
+}
+
+module.exports = { search, removeDocuments, cosineSimilarity };
