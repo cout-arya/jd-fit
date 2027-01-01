@@ -143,7 +143,7 @@ Choose a tone, add anything you want to highlight, then edit the result and down
 
 ### 8. Ask the career chat
 
-Answers come from the uploaded documents, with the source passages listed below. The relevance badge shows how closely the best passage matches the wording of the question. It does not rate the answer.
+Answers come from the uploaded documents, with the source passages listed below. A badge warns you when the documents say little about the question.
 
 <p align="center"><img src="docs/images/09-career-chat.webp" alt="Chat answer with its source passages" width="760" /></p>
 
