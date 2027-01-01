@@ -1,3 +1,5 @@
+import { Megaphone, Share2, Zap } from 'lucide-react';
+
 export default function Footer() {
   return (
     <footer className="bg-zinc-900 border-t-[8px] border-lime-400 mt-24 text-white relative">
@@ -6,14 +8,14 @@ export default function Footer() {
         <div className="space-y-6">
           <div className="flex items-center gap-2">
             <div className="w-10 h-10 bg-lime-400 text-zinc-900 rounded-xl flex items-center justify-center font-black">
-              <span className="material-symbols-outlined text-[20px]">bolt</span>
+              <Zap size={20} strokeWidth={2.5} />
             </div>
             <div className="text-2xl font-black text-white tracking-tighter font-headline">
               JDFit
             </div>
           </div>
 
-          <p className="font-inter text-sm text-zinc-400 leading-relaxed max-w-[250px]">
+          <p className="text-sm text-zinc-400 leading-relaxed max-w-[250px]">
             © 2026 JDFit. Intelligent recruitment analysis mapped strictly for the modern age.
           </p>
         </div>
@@ -73,10 +75,10 @@ export default function Footer() {
 
           <div className="flex gap-4">
             <a className="w-10 h-10 rounded-xl bg-zinc-800 hover:bg-lime-400 border border-zinc-700 hover:border-lime-400 flex items-center justify-center text-zinc-300 hover:text-zinc-900 transition-all cursor-pointer">
-              <span className="material-symbols-outlined text-xl">share</span>
+              <Share2 size={20} />
             </a>
             <a className="w-10 h-10 rounded-xl bg-zinc-800 hover:bg-lime-400 border border-zinc-700 hover:border-lime-400 flex items-center justify-center text-zinc-300 hover:text-zinc-900 transition-all cursor-pointer">
-              <span className="material-symbols-outlined text-xl">campaign</span>
+              <Megaphone size={20} />
             </a>
           </div>
         </div>

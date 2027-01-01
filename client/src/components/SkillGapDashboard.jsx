@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { CheckCircle2, AlertTriangle, XCircle, Lightbulb, ChevronRight, BarChart3 } from 'lucide-react';
 
 const SkillGapDashboard = ({ data, loading }) => {

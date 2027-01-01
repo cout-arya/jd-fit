@@ -1,6 +1,5 @@
 const { safeGet, safeSet, safeDel } = require('./redisClient');
 
-// TTL values
 const ANALYSIS_TTL = 60 * 60 * 24; // 24 hours
 
 const TYPES = {
@@ -22,13 +21,10 @@ function buildKey(sessionId, type) {
  * Returns the parsed object, or null on miss.
  */
 async function getAnalysisCache(sessionId, type) {
-    const key = buildKey(sessionId, type);
-    const raw = await safeGet(key);
+    const raw = await safeGet(buildKey(sessionId, type));
     if (!raw) return null;
     try {
-        const data = JSON.parse(raw);
-        console.log(`[Redis] Cache HIT — ${key}`);
-        return data;
+        return JSON.parse(raw);
     } catch {
         return null;
     }
@@ -38,9 +34,7 @@ async function getAnalysisCache(sessionId, type) {
  * Store an analysis result in Redis with a 24-hour TTL.
  */
 async function setAnalysisCache(sessionId, type, data) {
-    const key = buildKey(sessionId, type);
-    const ok = await safeSet(key, JSON.stringify(data), ANALYSIS_TTL);
-    if (ok) console.log(`[Redis] Cache SET — ${key} (TTL: ${ANALYSIS_TTL}s)`);
+    await safeSet(buildKey(sessionId, type), JSON.stringify(data), ANALYSIS_TTL);
 }
 
 /**
@@ -48,12 +42,7 @@ async function setAnalysisCache(sessionId, type, data) {
  * Called when new files are uploaded to an existing session.
  */
 async function invalidateAnalysisCache(sessionId) {
-    await safeDel(
-        buildKey(sessionId, TYPES.ats),
-        buildKey(sessionId, TYPES.skillGap),
-        buildKey(sessionId, TYPES.interview)
-    );
-    console.log(`[Redis] Invalidated all analysis caches for session ${sessionId}`);
+    await safeDel(...Object.values(TYPES).map(type => buildKey(sessionId, type)));
 }
 
 module.exports = {

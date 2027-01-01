@@ -1,12 +1,24 @@
-import React, { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { NavLink, useNavigate, useLocation, Link } from 'react-router-dom';
-import { BrainCircuit, FileText, TrendingUp, BarChart3, GraduationCap, Lightbulb, FileSignature, LogOut, PanelLeftOpen, PanelLeftClose, Plus, Trash2, Loader2 } from 'lucide-react';
+import { FileText, TrendingUp, BarChart3, Briefcase, GraduationCap, Lightbulb, FileSignature, LogOut, PanelLeftOpen, PanelLeftClose, Plus, Trash2, Zap } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useSession } from '../context/SessionContext';
 
+const NAV_ITEMS = [
+    { to: '/dashboard', label: 'Analyzer', icon: FileText, alwaysEnabled: true },
+    { to: '/dashboard/ats-score', label: 'ATS Score', icon: TrendingUp },
+    { to: '/dashboard/skill-gap', label: 'Skill Gap', icon: BarChart3 },
+    { to: '/dashboard/interview-prep', label: 'Interview Prep', icon: GraduationCap },
+    { to: '/dashboard/suggestions', label: 'Suggestions', icon: Lightbulb },
+    { to: '/dashboard/cover-letter', label: 'Cover Letter', icon: FileSignature },
+];
+
 const DashboardLayout = ({ children }) => {
     const { logout, user } = useAuth();
-    const { isReady, pastSessions, loadingSessions, loadSession, newSession, deleteSessionById } = useSession();
+    const {
+        isReady, pastSessions, loadingSessions, hasMoreSessions, loadingMoreSessions,
+        loadMoreSessions, loadSession, newSession, deleteSession,
+    } = useSession();
     const navigate = useNavigate();
     const location = useLocation();
     const mainRef = useRef(null);
@@ -16,20 +28,6 @@ const DashboardLayout = ({ children }) => {
     useEffect(() => {
         mainRef.current?.scrollTo({ top: 0, left: 0 });
     }, [location.pathname]);
-
-    const handleLogout = () => {
-        logout();
-        navigate('/login');
-    };
-
-    const navItems = [
-        { to: '/dashboard', label: 'Analyzer', icon: FileText, alwaysEnabled: true },
-        { to: '/dashboard/ats-score', label: 'ATS Score', icon: TrendingUp, alwaysEnabled: false },
-        { to: '/dashboard/skill-gap', label: 'Skill Gap', icon: BarChart3, alwaysEnabled: false },
-        { to: '/dashboard/interview-prep', label: 'Interview Prep', icon: GraduationCap, alwaysEnabled: false },
-        { to: '/dashboard/suggestions', label: 'Suggestions', icon: Lightbulb, alwaysEnabled: false },
-        { to: '/dashboard/cover-letter', label: 'Cover Letter', icon: FileSignature, alwaysEnabled: false },
-    ];
 
     const handleLoadSession = (session) => {
         loadSession(session);
@@ -43,6 +41,12 @@ const DashboardLayout = ({ children }) => {
         navigate('/dashboard');
     };
 
+    const handleDeleteSession = (session) => {
+        if (window.confirm('Delete this session and its results? This cannot be undone.')) {
+            deleteSession(session);
+        }
+    };
+
     return (
         <div className="h-screen overflow-hidden bg-[#f3f6ec] text-zinc-900 font-body flex flex-col">
             {/* Top Navigation Bar */}
@@ -50,20 +54,21 @@ const DashboardLayout = ({ children }) => {
                 <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
                     <div className="flex items-center justify-between h-[4.5rem]">
 
-                        <div className="flex items-center gap-8 xl:gap-16">
+                        <div className="flex items-center gap-2 sm:gap-8">
                             {/* Logo + Sidebar Toggle */}
                             <div className="flex items-center gap-4 shrink-0">
                                 <button
                                     onClick={() => setSidebarOpen(!sidebarOpen)}
                                     className="p-2 text-zinc-900 hover:bg-lime-400 border-2 border-transparent hover:border-zinc-900 rounded-xl transition-all hover:shadow-[2px_2px_0px_#18181b]"
                                     title="Session history"
+                                    aria-expanded={sidebarOpen}
                                 >
                                     {sidebarOpen ? <PanelLeftClose size={20} /> : <PanelLeftOpen size={20} />}
                                 </button>
 
-                                <Link to="/" className="flex items-center gap-2 group hidden sm:flex">
+                                <Link to="/" className="items-center gap-2 group hidden sm:flex">
                                     <div className="w-10 h-10 bg-lime-400 text-zinc-900 rounded-xl border-2 border-zinc-900 shadow-[2px_2px_0px_#18181b] flex items-center justify-center font-black group-hover:-translate-y-1 transition-transform">
-                                        <span className="material-symbols-outlined text-[20px]">bolt</span>
+                                        <Zap size={20} strokeWidth={2.5} />
                                     </div>
                                     <h1 className="text-2xl font-black tracking-tighter font-headline ml-1 text-zinc-900">
                                         JDFit
@@ -71,11 +76,9 @@ const DashboardLayout = ({ children }) => {
                                 </Link>
                             </div>
 
-                            {/* Navigation Tabs */}
-                            <nav className="hidden xl:flex items-center gap-4">
-                                {navItems.map((item) => {
-                                    const { to, label, alwaysEnabled } = item;
-                                    const Icon = item.icon;
+                            {/* Navigation Tabs (icons only on small screens) */}
+                            <nav className="flex items-center gap-0.5 sm:gap-2 xl:gap-1">
+                                {NAV_ITEMS.map(({ to, label, icon: Icon, alwaysEnabled }) => {
                                     const disabled = !alwaysEnabled && !isReady;
                                     return (
                                         <NavLink
@@ -83,47 +86,21 @@ const DashboardLayout = ({ children }) => {
                                             to={to}
                                             end={to === '/dashboard'}
                                             onClick={(e) => disabled && e.preventDefault()}
+                                            aria-disabled={disabled}
+                                            aria-label={label}
+                                            title={disabled ? 'Upload both documents first' : label}
                                             className={({ isActive }) => {
-                                                const base = 'flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-bold transition-all duration-200 border-2';
+                                                const base = 'flex items-center justify-center gap-2 w-9 h-9 sm:w-10 sm:h-10 xl:w-auto xl:h-auto xl:px-3 xl:py-2 rounded-xl text-sm font-bold whitespace-nowrap transition-all duration-200 border-2';
                                                 if (disabled) return `${base} text-zinc-300 border-transparent cursor-not-allowed`;
                                                 if (isActive) return `${base} bg-lime-400 text-zinc-900 border-zinc-900 shadow-[2px_2px_0px_#18181b] -translate-y-0.5`;
                                                 return `${base} text-zinc-500 border-transparent hover:text-zinc-900 hover:bg-zinc-100`;
                                             }}
-                                            title={disabled ? 'Upload both documents first' : ''}
                                         >
                                             {({ isActive }) => (
                                                 <>
-                                                    <Icon size={16} strokeWidth={isActive ? 3 : 2} />
-                                                    <span>{label}</span>
+                                                    <Icon className="w-[18px] h-[18px] xl:w-4 xl:h-4 shrink-0" strokeWidth={isActive ? 3 : 2} />
+                                                    <span className="hidden xl:inline">{label}</span>
                                                 </>
-                                            )}
-                                        </NavLink>
-                                    );
-                                })}
-                            </nav>
-
-                            {/* Mobile Navigation Dropdown (simplified version mapping to icon-only) */}
-                            <nav className="flex xl:hidden items-center gap-2">
-                                {navItems.map((item) => {
-                                    const { to, alwaysEnabled } = item;
-                                    const Icon = item.icon;
-                                    const disabled = !alwaysEnabled && !isReady;
-                                    return (
-                                        <NavLink
-                                            key={to}
-                                            to={to}
-                                            end={to === '/dashboard'}
-                                            onClick={(e) => disabled && e.preventDefault()}
-                                            className={({ isActive }) => {
-                                                const base = 'flex items-center justify-center w-10 h-10 rounded-xl transition-all duration-200 border-2';
-                                                if (disabled) return `${base} text-zinc-300 border-transparent cursor-not-allowed`;
-                                                if (isActive) return `${base} bg-lime-400 text-zinc-900 border-zinc-900 shadow-[2px_2px_0px_#18181b] -translate-y-0.5`;
-                                                return `${base} text-zinc-500 border-transparent hover:text-zinc-900 hover:bg-zinc-100`;
-                                            }}
-                                            title={disabled ? 'Upload both documents first' : item.label}
-                                        >
-                                            {({ isActive }) => (
-                                                <Icon size={18} strokeWidth={isActive ? 3 : 2} />
                                             )}
                                         </NavLink>
                                     );
@@ -133,12 +110,13 @@ const DashboardLayout = ({ children }) => {
 
                         {/* User Info + Logout */}
                         <div className="flex items-center gap-3 shrink-0">
-                            <span className="text-sm text-zinc-600 font-bold hidden sm:block bg-zinc-100 px-3 py-1 rounded-lg border-2 border-zinc-200">
+                            <span className="text-sm text-zinc-600 font-bold hidden sm:block max-w-36 truncate bg-zinc-100 px-3 py-1 rounded-lg border-2 border-zinc-200">
                                 @{user?.username}
                             </span>
                             <button
-                                onClick={handleLogout}
-                                className="flex items-center gap-1.5 text-sm text-rose-600 hover:text-white font-black px-4 py-2 hover:bg-rose-600 border-2 border-transparent hover:border-zinc-900 rounded-xl transition-all hover:shadow-[2px_2px_0px_#18181b] ml-2"
+                                onClick={logout}
+                                title="Logout"
+                                className="flex items-center gap-1.5 text-sm text-rose-600 hover:text-white font-black px-2 sm:px-4 py-2 hover:bg-rose-600 border-2 border-transparent hover:border-zinc-900 rounded-xl transition-all hover:shadow-[2px_2px_0px_#18181b] sm:ml-2"
                             >
                                 <LogOut size={16} strokeWidth={3} />
                                 <span className="hidden sm:inline">Logout</span>
@@ -192,44 +170,54 @@ const DashboardLayout = ({ children }) => {
                             return (
                                 <div
                                     key={session.sessionId}
-                                    className="group p-4 bg-zinc-50 hover:bg-lime-50 rounded-2xl border-2 border-zinc-200 hover:border-zinc-900 transition-all cursor-pointer hover:shadow-[4px_4px_0px_#18181b] hover:-translate-y-0.5"
-                                    onClick={() => handleLoadSession(session)}
+                                    className="group relative p-4 bg-zinc-50 hover:bg-lime-50 rounded-2xl border-2 border-zinc-200 hover:border-zinc-900 transition-all hover:shadow-[4px_4px_0px_#18181b] hover:-translate-y-0.5"
                                 >
-                                    <div className="flex items-start justify-between">
-                                        <div className="min-w-0 flex-1">
-                                            <p className="text-sm font-bold text-zinc-900 truncate mb-1 flex items-center gap-2">
-                                                <span className="material-symbols-outlined text-[16px] text-lime-600">article</span>
-                                                {resume?.filename || 'No resume'}
-                                            </p>
-                                            <p className="text-xs font-semibold text-zinc-500 truncate flex items-center gap-2">
-                                                <span className="material-symbols-outlined text-[16px]">work</span>
-                                                {jd?.filename || 'No JD'}
-                                            </p>
-                                            <div className="w-full h-px bg-zinc-200 my-2"></div>
-                                            <p className="text-[10px] font-bold text-zinc-400 uppercase tracking-widest">
-                                                {date.toLocaleDateString()} · {date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                                            </p>
-                                        </div>
-                                        <button
-                                            onClick={(e) => {
-                                                e.stopPropagation();
-                                                deleteSessionById(session.sessionId);
-                                            }}
-                                            className="opacity-0 group-hover:opacity-100 p-2 text-zinc-400 hover:text-white hover:bg-rose-600 border-2 border-transparent hover:border-zinc-900 rounded-xl transition-all"
-                                            title="Delete session"
-                                        >
-                                            <Trash2 size={16} strokeWidth={2.5} />
-                                        </button>
-                                    </div>
+                                    {/* ::after stretches the click area over the whole card */}
+                                    <button
+                                        onClick={() => handleLoadSession(session)}
+                                        className="block w-full text-left after:absolute after:inset-0 after:rounded-2xl"
+                                    >
+                                        <span className="text-sm font-bold text-zinc-900 mb-1 pr-10 flex items-center gap-2">
+                                            <FileText size={16} className="text-lime-600 shrink-0" />
+                                            <span className="truncate">{resume?.filename || 'No resume'}</span>
+                                        </span>
+                                        <span className="text-xs font-semibold text-zinc-500 pr-10 flex items-center gap-2">
+                                            <Briefcase size={16} className="shrink-0" />
+                                            <span className="truncate">{jd?.filename || 'No JD'}</span>
+                                        </span>
+                                        <span className="block w-full h-px bg-zinc-200 my-2" />
+                                        <span className="block text-[10px] font-bold text-zinc-400 uppercase tracking-widest">
+                                            {date.toLocaleDateString()} · {date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                                        </span>
+                                    </button>
+                                    {/* Hidden until hover, except on touch screens, which cannot hover */}
+                                    <button
+                                        onClick={() => handleDeleteSession(session)}
+                                        className="absolute top-3 right-3 [@media(hover:hover)]:opacity-0 group-hover:opacity-100 focus-visible:opacity-100 p-2 text-zinc-400 hover:text-white hover:bg-rose-600 border-2 border-transparent hover:border-zinc-900 rounded-xl transition-all"
+                                        title="Delete session"
+                                    >
+                                        <Trash2 size={16} strokeWidth={2.5} />
+                                    </button>
                                 </div>
                             );
                         })}
+
+                        {!loadingSessions && hasMoreSessions && (
+                            <button
+                                onClick={loadMoreSessions}
+                                disabled={loadingMoreSessions}
+                                className="w-full py-3 text-xs font-black uppercase tracking-widest text-zinc-900 bg-white border-2 border-zinc-900 rounded-xl shadow-[2px_2px_0px_#18181b] hover:bg-lime-50 transition-colors disabled:opacity-50"
+                            >
+                                {loadingMoreSessions ? 'Loading...' : 'Show older sessions'}
+                            </button>
+                        )}
                     </div>
                 </div>
 
                 {/* Page Content */}
-                <main ref={mainRef} className={`flex-1 min-w-0 overflow-y-auto overscroll-contain w-full transition-all duration-300`}>
-                    <div className="px-4 sm:px-6 py-8 w-full">
+                <main ref={mainRef} className="flex-1 min-w-0 overflow-y-auto overscroll-contain">
+                    {/* The key restarts the animation on every page */}
+                    <div key={location.pathname} className="px-4 sm:px-6 py-8 w-full motion-safe:animate-page-in">
                         {children}
                     </div>
                 </main>

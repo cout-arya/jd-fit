@@ -1,35 +1,27 @@
-const axios = require('axios');
-const vectorStore = require('../utils/vectorStore');
-const { getModel } = require('../utils/llmConfig');
+const { cosineSimilarity } = require('../utils/vectorStore');
+const { chatCompletion, chatCompletionJson, createEmbeddings } = require('../utils/llmClient');
+const { LIMITS, clampText } = require('../utils/llmInput');
+const { filterGarbageTerms, containsTerm } = require('../utils/skillTerms');
+const { logger } = require('../utils/logger');
 
 /**
- * ATS Scoring Service — v3.0
- * 
+ * ATS Scoring Service
+ *
  * Multi-dimensional resume-to-JD scoring across 5 weighted dimensions:
  *   - Keyword Match        (25%) — Hard skill & tool keyword overlap
  *   - Semantic Alignment   (30%) — Embedding-based contextual similarity
  *   - Experience Relevance (20%) — LLM-judged role/responsibility fit
  *   - Formatting Quality   (15%) — Structure, sections, readability
  *   - Quantifiable Impact  (10%) — Metrics, numbers, achievements
+ *
+ * Each AI-backed step returns `failed: true` when it had to use a fallback.
  */
-
-const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions';
-
-function getHeaders() {
-    return {
-        'Authorization': `Bearer ${process.env.OPENROUTER_API_KEY}`,
-        'HTTP-Referer': process.env.APP_URL || 'http://localhost:4000',
-        'X-Title': 'Resume Analyzer'
-    };
-}
 
 // ─── 1. Keyword Match (25%) ─────────────────────────────────────────────────
 
 async function extractKeywordsFromJD(jdText) {
     try {
-        const response = await axios.post(OPENROUTER_URL, {
-            model: getModel(),
-                max_tokens: 1500,
+        const keywords = await chatCompletionJson({
             messages: [
                 {
                     role: 'system',
@@ -51,19 +43,15 @@ Output ONLY a JSON array of strings. No explanations, no markdown.`
 - Methodologies (Agile, Scrum, CI/CD)
 
 Job Description:
-${jdText.substring(0, 4000)}`
+${clampText(jdText, LIMITS.jd)}`
                 }
             ],
             temperature: 0.1
-        }, { headers: getHeaders() });
-
-        const content = response.data.choices[0].message.content.trim();
-        const jsonStr = content.replace(/```json\n?/g, '').replace(/```\n?/g, '').trim();
-        const keywords = JSON.parse(jsonStr);
-        return filterGarbageTerms(keywords);
+        });
+        return { keywords: filterGarbageTerms(keywords), failed: false };
     } catch (error) {
-        console.error('Keyword extraction error:', error.message);
-        return fallbackKeywordExtraction(jdText);
+        logger.error({ err: error }, 'Keyword extraction error');
+        return { keywords: fallbackKeywordExtraction(jdText), failed: true };
     }
 }
 
@@ -80,14 +68,14 @@ function fallbackKeywordExtraction(text) {
         'its', 'we', 'our', 'you', 'your', 'they', 'their', 'them', 'he', 'she',
         'him', 'her', 'his', 'who', 'what', 'which', 'when', 'where', 'how',
         'work', 'working', 'experience', 'role', 'team', 'ability', 'strong',
-        'required', 'preferred', 'including', 'also', 'well', 'using', 'used',
-        // PDF garbage
-        'pdf', 'reportlab', 'helvetica', 'courier', 'flatedecode', 'ascii85decode',
-        'procset', 'imageb', 'imagec', 'imagei', 'winansiencoding', 'type1',
-        'truetype', 'endobj', 'startxref', 'xref', 'trailer'
+        'required', 'preferred', 'including', 'also', 'well', 'using', 'used'
     ]);
 
-    const words = text.toLowerCase().replace(/[^a-z0-9\s\+\#\.]/g, ' ').split(/\s+/);
+    const words = text
+        .toLowerCase()
+        .replace(/[^a-z0-9\s+#.]/g, ' ')
+        .split(/\s+/)
+        .map(word => word.replace(/\.+$/, '')); // sentence-ending dots
     const freq = {};
 
     for (const word of words) {
@@ -103,71 +91,47 @@ function fallbackKeywordExtraction(text) {
 }
 
 /**
- * Filter out PDF metadata terms that might leak through LLM extraction.
+ * Lowercase and unify separators so spelling variants compare equal:
+ * "Node.js" → "node", "front-end" → "front end", "CI/CD" → "ci cd".
  */
-function filterGarbageTerms(terms) {
-    const garbage = new Set([
-        'pdf', 'reportlab', 'reportlab pdf library', 'ascii85decode', 'flatedecode',
-        'type1', 'truetype', 'winansiencoding', 'macromanencoding',
-        'helvetica', 'helvetica-bold', 'helvetica-oblique', 'courier', 'courier-bold',
-        'times-roman', 'times-bold', 'symbol', 'zapfdingbats',
-        'procset', 'imageb', 'imagec', 'imagei', 'xobject',
-        'font', 'extgstate', 'baseencoding', 'fontdescriptor',
-        'mediabox', 'cropbox', 'contents', 'resources'
-    ]);
+function normalizeForMatching(text) {
+    return text
+        .toLowerCase()
+        .replace(/[-/]/g, ' ')
+        .replace(/\./g, '')
+        .replace(/js\b/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
 
-    return terms.filter(t => {
-        const lower = t.toLowerCase().trim();
-        if (garbage.has(lower)) return false;
-        // Filter single characters and very short non-skill terms
-        if (lower.length < 2) return false;
-        // Filter hex-looking strings
-        if (/^[0-9a-f]{6,}$/i.test(lower)) return false;
-        return true;
-    });
+/**
+ * Match one word, or its stem for longer words
+ * (e.g. "containerization" matches "container").
+ */
+function matchesWord(normalizedResume, word) {
+    if (containsTerm(normalizedResume, word)) return true;
+    const stem = word.slice(0, Math.min(word.length - 2, 6));
+    return /^[a-z]{4,}$/.test(stem) && new RegExp(`\\b${stem}`).test(normalizedResume);
 }
 
 /**
  * Calculate keyword match score.
- * Uses fuzzy matching — "React.js" matches "React", "Node" matches "Node.js"
+ * A keyword matches as a whole term, or when each of its words (or stems) is in
+ * the resume. "React.js" matches "React", but "Java" does not match "JavaScript".
  */
 function calculateKeywordScore(keywords, resumeText) {
-    if (!keywords.length) return { score: 0, matchedKeywords: [], missingKeywords: keywords };
-
-    const resumeLower = resumeText.toLowerCase();
+    const normalizedResume = normalizeForMatching(resumeText);
     const matchedKeywords = [];
     const missingKeywords = [];
 
     for (const keyword of keywords) {
-        const keywordLower = keyword.toLowerCase();
-
-        // Exact match
-        if (resumeLower.includes(keywordLower)) {
-            matchedKeywords.push(keyword);
-            continue;
-        }
-
-        // Fuzzy: strip dots, dashes, "js" suffix for framework matching
-        const normalized = keywordLower.replace(/[.\-]/g, '').replace(/js$/, '');
-        const resumeNormalized = resumeLower.replace(/[.\-]/g, '').replace(/js\b/g, '');
-        if (normalized.length > 2 && resumeNormalized.includes(normalized)) {
-            matchedKeywords.push(keyword);
-            continue;
-        }
-
-        // Check word stem (e.g., "containerization" matches "container")
-        const stem = keywordLower.substring(0, Math.min(keywordLower.length - 2, 6));
-        if (stem.length >= 4 && resumeLower.includes(stem)) {
-            matchedKeywords.push(keyword);
-            continue;
-        }
-
-        missingKeywords.push(keyword);
+        const words = normalizeForMatching(keyword).split(' ').filter(Boolean);
+        const isMatch = containsTerm(resumeText, keyword) ||
+            (words.length > 0 && words.every(word => matchesWord(normalizedResume, word)));
+        (isMatch ? matchedKeywords : missingKeywords).push(keyword);
     }
 
-    const matchRatio = matchedKeywords.length / keywords.length;
-    const score = Math.round(matchRatio * 25);
-
+    const score = Math.round((matchedKeywords.length / Math.max(keywords.length, 1)) * 25);
     return { score, matchedKeywords, missingKeywords };
 }
 
@@ -181,7 +145,7 @@ async function calculateSemanticScore(resumeText, jdText) {
 
         // Get embeddings
         const allTexts = [...resumeChunks, ...jdChunks];
-        const embeddings = await vectorStore.getEmbeddings(allTexts);
+        const embeddings = await createEmbeddings(allTexts);
 
         const resumeEmbeddings = embeddings.slice(0, resumeChunks.length);
         const jdEmbeddings = embeddings.slice(resumeChunks.length);
@@ -191,7 +155,7 @@ async function calculateSemanticScore(resumeText, jdText) {
         for (const jdEmb of jdEmbeddings) {
             let bestSim = 0;
             for (const resEmb of resumeEmbeddings) {
-                const sim = vectorStore.cosineSimilarity(resEmb, jdEmb);
+                const sim = cosineSimilarity(resEmb, jdEmb);
                 bestSim = Math.max(bestSim, sim);
             }
             totalSim += bestSim;
@@ -203,10 +167,10 @@ async function calculateSemanticScore(resumeText, jdText) {
         const normalizedScore = Math.max(0, Math.min(1, (avgSimilarity - 0.3) / 0.55));
         const score = Math.round(normalizedScore * 30);
 
-        return { score, similarity: Math.round(avgSimilarity * 100) / 100 };
+        return { score, similarity: Math.round(avgSimilarity * 100) / 100, failed: false };
     } catch (error) {
-        console.error('Semantic similarity error:', error.message);
-        return { score: 0, similarity: 0 };
+        logger.error({ err: error }, 'Semantic similarity error');
+        return { score: 0, similarity: 0, failed: true };
     }
 }
 
@@ -223,9 +187,7 @@ function chunkText(text, chunkSize = 500) {
 
 async function calculateExperienceRelevance(resumeText, jdText) {
     try {
-        const response = await axios.post(OPENROUTER_URL, {
-            model: getModel(),
-                max_tokens: 1500,
+        const result = await chatCompletionJson({
             messages: [
                 {
                     role: 'system',
@@ -252,18 +214,18 @@ Rate experience relevance (0-20).`
                 }
             ],
             temperature: 0.2
-        }, { headers: getHeaders() });
+        });
 
-        const content = response.data.choices[0].message.content.trim();
-        const jsonStr = content.replace(/```json\n?/g, '').replace(/```\n?/g, '').trim();
-        const result = JSON.parse(jsonStr);
+        const score = Math.round(Number(result.score));
+        if (!Number.isFinite(score)) throw new Error('The AI returned no usable score');
         return {
-            score: Math.min(20, Math.max(0, Math.round(result.score))),
-            reasoning: result.reasoning || ''
+            score: Math.min(20, Math.max(0, score)),
+            reasoning: result.reasoning || '',
+            failed: false
         };
     } catch (error) {
-        console.error('Experience relevance error:', error.message);
-        return { score: 10, reasoning: 'Unable to evaluate — default score applied.' };
+        logger.error({ err: error }, 'Experience relevance error');
+        return { score: 10, reasoning: 'Unable to evaluate — default score applied.', failed: true };
     }
 }
 
@@ -281,39 +243,23 @@ function calculateFormattingScore(resumeText) {
     ];
 
     for (const { name, pattern } of sections) {
-        if (pattern.test(resumeText)) {
-            score += 3;
-            checks[name] = true;
-        } else {
-            checks[name] = false;
-        }
+        checks[name] = pattern.test(resumeText);
+        if (checks[name]) score += 3;
     }
 
-    // Check for contact info (2 pts)
+    // Check for contact info (3 pts)
     const hasEmail = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/.test(resumeText);
-    const hasPhone = /[\+]?\d[\d\-\s]{7,}\d/.test(resumeText);
-    if (hasEmail || hasPhone) {
-        score += 2;
-        checks.contactInfo = true;
-    } else {
-        checks.contactInfo = false;
-    }
+    const hasPhone = /\+?\d[\d\-\s]{7,}\d/.test(resumeText);
+    checks.contactInfo = hasEmail || hasPhone;
+    if (checks.contactInfo) score += 3;
 
-    // Check for bullet points / structured content (2 pts)
-    const lines = resumeText.split('\n');
-    const bulletLines = lines.filter(line =>
-        /^\s*[\u2022\u2023\u25E6\u2043\u2219•\-\*]\s/.test(line) ||
-        /^\s*\d+[\.)\]]\s/.test(line)
-    );
-    const bulletRatio = bulletLines.length / Math.max(lines.length, 1);
-    if (bulletRatio > 0.1) {
-        score += 2;
-        checks.bulletPoints = true;
-    } else {
-        checks.bulletPoints = false;
-    }
+    // Check for bullet points / structured content (3 pts)
+    const lines = resumeText.split('\n').filter(line => line.trim());
+    const bulletLines = lines.filter(line => /^\s*(?:[•‣◦⁃∙●▪]|[-–*]\s|\d+[.)\]]\s)/.test(line));
+    checks.bulletPoints = bulletLines.length / Math.max(lines.length, 1) > 0.1;
+    if (checks.bulletPoints) score += 3;
 
-    return { score: Math.min(15, score), checks };
+    return { score, checks };
 }
 
 // ─── 5. Quantifiable Impact (10%) ───────────────────────────────────────────
@@ -325,7 +271,6 @@ function calculateImpactScore(resumeText) {
     // Check for numbers/percentages indicating quantified achievements
     const percentMatches = resumeText.match(/\d+\s*%/g) || [];
     const dollarMatches = resumeText.match(/\$[\d,]+[kKmMbB]?/g) || [];
-    const numberMatches = resumeText.match(/\b\d{2,}\b/g) || []; // 2+ digit numbers
 
     // Action verbs that indicate measurable impact
     const impactVerbs = [
@@ -354,19 +299,14 @@ function calculateImpactScore(resumeText) {
 
     details.actionVerbs = verbCount;
 
-    return { score: Math.min(10, score), details };
+    return { score, details };
 }
 
 // ─── Summary Generation ─────────────────────────────────────────────────────
 
-async function generateSummary(breakdown, keywordData, experienceData, impactData) {
-    const totalScore = breakdown.keywordMatch + breakdown.semanticAlignment +
-        breakdown.experienceRelevance + breakdown.formatting + breakdown.quantifiableImpact;
-
+async function generateSummary(totalScore, breakdown, keywordData, experienceData, impactData) {
     try {
-        const response = await axios.post(OPENROUTER_URL, {
-            model: getModel(),
-                max_tokens: 1500,
+        return await chatCompletion({
             messages: [
                 {
                     role: 'system',
@@ -388,11 +328,9 @@ Write a helpful, specific summary of this resume's ATS performance and top 2-3 i
                 }
             ],
             temperature: 0.3
-        }, { headers: getHeaders() });
-
-        return response.data.choices[0].message.content.trim();
+        });
     } catch (error) {
-        console.error('Summary generation error:', error.message);
+        logger.error({ err: error }, 'Summary generation error');
         if (totalScore >= 75) return 'Strong match. Your resume aligns well with the job description across keywords, experience, and skills.';
         if (totalScore >= 50) return `Moderate match (${totalScore}/100). Focus on adding missing keywords: ${keywordData.missingKeywords.slice(0, 5).join(', ')}.`;
         return `Low match (${totalScore}/100). Significant gaps in keywords and experience. Prioritize: ${keywordData.missingKeywords.slice(0, 5).join(', ')}.`;
@@ -401,50 +339,46 @@ Write a helpful, specific summary of this resume's ATS performance and top 2-3 i
 
 // ─── Main Scoring Function ──────────────────────────────────────────────────
 
+/**
+ * Score a resume against a job description.
+ * `degraded: true` means an AI step failed and the score is only an estimate,
+ * so callers should not cache it.
+ */
 async function calculateATSScore(resumeText, jdText) {
     // Run independent analyses in parallel
-    const [keywords, semanticResult, experienceResult] = await Promise.all([
+    const [keywordExtraction, semantic, experience] = await Promise.all([
         extractKeywordsFromJD(jdText),
         calculateSemanticScore(resumeText, jdText),
         calculateExperienceRelevance(resumeText, jdText)
     ]);
 
-    // Calculate keyword match
-    const keywordResult = calculateKeywordScore(keywords, resumeText);
-
-    // Calculate formatting score
-    const formattingResult = calculateFormattingScore(resumeText);
-
-    // Calculate impact score
-    const impactResult = calculateImpactScore(resumeText);
+    const keyword = calculateKeywordScore(keywordExtraction.keywords, resumeText);
+    const formatting = calculateFormattingScore(resumeText);
+    const impact = calculateImpactScore(resumeText);
 
     const breakdown = {
-        keywordMatch: keywordResult.score,
-        semanticAlignment: semanticResult.score,
-        experienceRelevance: experienceResult.score,
-        formatting: formattingResult.score,
-        quantifiableImpact: impactResult.score
+        keywordMatch: keyword.score,
+        semanticAlignment: semantic.score,
+        experienceRelevance: experience.score,
+        formatting: formatting.score,
+        quantifiableImpact: impact.score
     };
-
-    const totalScore = breakdown.keywordMatch + breakdown.semanticAlignment +
-        breakdown.experienceRelevance + breakdown.formatting + breakdown.quantifiableImpact;
-
-    // Generate summary
-    const summary = await generateSummary(breakdown, keywordResult, experienceResult, impactResult);
+    const totalScore = Object.values(breakdown).reduce((sum, value) => sum + value, 0);
 
     return {
         score: totalScore,
         breakdown,
         details: {
-            matchedKeywords: keywordResult.matchedKeywords,
-            missingKeywords: keywordResult.missingKeywords,
-            semanticSimilarity: semanticResult.similarity,
-            formattingChecks: formattingResult.checks,
-            experienceReasoning: experienceResult.reasoning,
-            impactMetrics: impactResult.details
+            matchedKeywords: keyword.matchedKeywords,
+            missingKeywords: keyword.missingKeywords,
+            semanticSimilarity: semantic.similarity,
+            formattingChecks: formatting.checks,
+            experienceReasoning: experience.reasoning,
+            impactMetrics: impact.details
         },
-        summary
+        summary: await generateSummary(totalScore, breakdown, keyword, experience, impact),
+        degraded: keywordExtraction.failed || semantic.failed || experience.failed
     };
 }
 
-module.exports = { calculateATSScore };
+module.exports = { calculateATSScore, calculateKeywordScore, calculateFormattingScore };

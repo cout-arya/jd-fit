@@ -1,7 +1,7 @@
 const mongoose = require('mongoose');
 
 const sessionSchema = new mongoose.Schema({
-    sessionId: { type: String, required: true, unique: true, index: true },
+    sessionId: { type: String, required: true, unique: true },
     userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
     files: [{
         docId: String,
@@ -35,5 +35,8 @@ const sessionSchema = new mongoose.Schema({
     lastActiveAt: { type: Date, default: Date.now },
     createdAt: { type: Date, default: Date.now }
 });
+
+// Session history: a user's sessions, most recent first
+sessionSchema.index({ userId: 1, lastActiveAt: -1 });
 
 module.exports = mongoose.model('Session', sessionSchema);

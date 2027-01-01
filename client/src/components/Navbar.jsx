@@ -1,3 +1,4 @@
+import { Zap } from "lucide-react"
 import { Link } from "react-router-dom"
 import { useAuth } from "../context/AuthContext"
 
@@ -10,7 +11,7 @@ export default function Navbar() {
 
         <Link to="/" className="flex items-center gap-2 group">
           <div className="w-10 h-10 bg-lime-400 text-zinc-900 rounded-xl border-2 border-zinc-900 shadow-[4px_4px_0px_#18181b] flex items-center justify-center font-black group-hover:-translate-y-1 transition-transform">
-            <span className="material-symbols-outlined text-[20px]">bolt</span>
+            <Zap size={20} strokeWidth={2.5} />
           </div>
           <div className="text-2xl font-black text-zinc-900 tracking-tighter font-headline ml-1">
             JDFit

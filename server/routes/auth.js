@@ -1,54 +1,55 @@
+const crypto = require('crypto');
 const express = require('express');
 const router = express.Router();
 const jwt = require('jsonwebtoken');
-const bcrypt = require('bcryptjs');
 const { OAuth2Client } = require('google-auth-library');
 const User = require('../models/User');
-const { safeSet, safeExists } = require('../utils/redisClient');
+const { ACCESS_SECRET, REFRESH_SECRET } = require('../utils/jwtSecrets');
+const { logger } = require('../utils/logger');
 
-const ACCESS_SECRET = process.env.JWT_SECRET || 'secret';
-const REFRESH_SECRET = process.env.JWT_REFRESH_SECRET || 'refresh-secret';
 const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID;
 if (!GOOGLE_CLIENT_ID) {
-    console.warn('WARNING: GOOGLE_CLIENT_ID is not set — Google OAuth will fail.');
+    logger.warn('GOOGLE_CLIENT_ID is not set — Google OAuth will fail.');
 }
 const googleClient = new OAuth2Client(GOOGLE_CLIENT_ID);
 
-// Refresh tokens expire in 7 days — blocklist TTL matches
-const REFRESH_TOKEN_TTL = 60 * 60 * 24 * 7; // 7 days in seconds
+// Signing in on more devices than this drops the oldest one.
+const MAX_ACTIVE_LOGINS = 10;
 
 /**
- * Build a Redis key for a blocklisted refresh token.
- * We store the hashed token itself to avoid raw token exposure in Redis.
+ * Hash a refresh token for storage.
+ * Not bcrypt: it only reads the first 72 bytes, which are the same in every
+ * JWT of a user, so any of their tokens would match. A fast hash is fine here
+ * because signed tokens cannot be guessed.
  */
-function blockedTokenKey(token) {
-    // Use first 32 chars of the token as a unique-enough identifier
-    // (tokens are signed JWTs, so they're unique per user/session)
-    return `blocked_token:${token.substring(token.lastIndexOf('.') + 1, token.lastIndexOf('.') + 33)}`;
+function hashToken(token) {
+    return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+function createAccessToken(user) {
+    return jwt.sign({ id: user._id, username: user.username }, ACCESS_SECRET, { expiresIn: '1h' });
 }
 
 /**
- * Generate access + refresh token pair.
+ * Start a login: issue an access + refresh token pair and send it with the user.
  */
-async function generateTokenPair(user) {
-    const accessToken = jwt.sign(
-        { id: user._id, username: user.username },
-        ACCESS_SECRET,
-        { expiresIn: '1h' }
-    );
+async function sendLogin(res, user) {
+    const refreshToken = jwt.sign({ id: user._id }, REFRESH_SECRET, {
+        expiresIn: '7d',
+        jwtid: crypto.randomUUID(), // keeps two logins in the same second distinct
+    });
 
-    const refreshToken = jwt.sign(
-        { id: user._id },
-        REFRESH_SECRET,
-        { expiresIn: '7d' }
-    );
+    await User.updateOne({ _id: user._id }, {
+        $push: {
+            refreshTokenHashes: { $each: [hashToken(refreshToken)], $slice: -MAX_ACTIVE_LOGINS },
+        },
+    });
 
-    // Store hashed refresh token in DB
-    const salt = await bcrypt.genSalt(6);
-    user.refreshTokenHash = await bcrypt.hash(refreshToken, salt);
-    await user.save();
-
-    return { accessToken, refreshToken };
+    res.json({
+        accessToken: createAccessToken(user),
+        refreshToken,
+        user: { id: user._id, username: user.username, email: user.email, avatar: user.avatar },
+    });
 }
 
 // Register a new user
@@ -77,18 +78,15 @@ router.post('/register', async (req, res) => {
             return res.status(400).json({ error: 'User already exists with this email or username' });
         }
 
-        const user = new User({ username, email, password });
-        await user.save();
-
-        const { accessToken, refreshToken } = await generateTokenPair(user);
-        res.json({
-            accessToken,
-            refreshToken,
-            user: { id: user._id, username: user.username, email: user.email }
-        });
+        const user = await User.create({ username, email, password });
+        await sendLogin(res, user);
     } catch (err) {
-        console.error(err.message);
-        res.status(500).send('Server error');
+        // Two simultaneous sign-ups can both pass the check above.
+        if (err.code === 11000) {
+            return res.status(400).json({ error: 'User already exists with this email or username' });
+        }
+        logger.error({ err }, 'Registration error');
+        res.status(500).json({ error: 'Server error' });
     }
 });
 
@@ -103,25 +101,14 @@ router.post('/login', async (req, res) => {
         }
 
         const user = await User.findOne({ email });
-        if (!user) {
+        if (!user || !(await user.comparePassword(password))) {
             return res.status(400).json({ error: 'Invalid credentials' });
         }
 
-        // OAuth-only users have no password hash — never call bcrypt with undefined.
-        const isMatch = user.password ? await user.comparePassword(password) : false;
-        if (!isMatch) {
-            return res.status(400).json({ error: 'Invalid credentials' });
-        }
-
-        const { accessToken, refreshToken } = await generateTokenPair(user);
-        res.json({
-            accessToken,
-            refreshToken,
-            user: { id: user._id, username: user.username, email: user.email }
-        });
+        await sendLogin(res, user);
     } catch (err) {
-        console.error(err.message);
-        res.status(500).send('Server error');
+        logger.error({ err }, 'Login error');
+        res.status(500).json({ error: 'Server error' });
     }
 });
 
@@ -129,151 +116,112 @@ router.post('/login', async (req, res) => {
 router.post('/refresh', async (req, res) => {
     try {
         const { refreshToken } = req.body;
-        if (!refreshToken) {
+        if (typeof refreshToken !== 'string' || !refreshToken) {
             return res.status(400).json({ error: 'Refresh token is required' });
-        }
-
-        // ── 1. Check Redis blocklist first (fast path) ────────────────────────
-        const isBlocked = await safeExists(blockedTokenKey(refreshToken));
-        if (isBlocked) {
-            return res.status(401).json({ error: 'Refresh token has been revoked' });
-        }
-
-        // Verify the refresh token
-        let decoded;
-        try {
-            decoded = jwt.verify(refreshToken, REFRESH_SECRET);
-        } catch (err) {
-            return res.status(401).json({ error: 'Invalid or expired refresh token' });
-        }
-
-        // Find user and verify stored hash
-        const user = await User.findById(decoded.id);
-        if (!user || !user.refreshTokenHash) {
-            return res.status(401).json({ error: 'Invalid refresh token' });
-        }
-
-        const isValid = await bcrypt.compare(refreshToken, user.refreshTokenHash);
-        if (!isValid) {
-            return res.status(401).json({ error: 'Refresh token has been revoked' });
-        }
-
-        // Issue new access token (keep same refresh token until it expires)
-        const accessToken = jwt.sign(
-            { id: user._id, username: user.username },
-            ACCESS_SECRET,
-            { expiresIn: '1h' }
-        );
-
-        res.json({ accessToken });
-    } catch (err) {
-        console.error('Refresh token error:', err.message);
-        res.status(500).json({ error: 'Server error' });
-    }
-});
-
-// Logout — invalidate refresh token
-router.post('/logout', async (req, res) => {
-    try {
-        const { refreshToken } = req.body;
-        if (!refreshToken) {
-            return res.status(200).json({ message: 'Logged out' });
         }
 
         let decoded;
         try {
             decoded = jwt.verify(refreshToken, REFRESH_SECRET);
         } catch {
-            // Token already invalid — still log out
-            return res.status(200).json({ message: 'Logged out' });
+            return res.status(401).json({ error: 'Invalid or expired refresh token' });
         }
 
-        // ── 1. Add to Redis blocklist (instant revocation) ────────────────────
-        // This prevents token reuse even before the Mongo write completes.
-        await safeSet(blockedTokenKey(refreshToken), '1', REFRESH_TOKEN_TTL);
+        const user = await User.findOne({
+            _id: decoded.id,
+            refreshTokenHashes: hashToken(refreshToken),
+        });
+        if (!user) {
+            return res.status(401).json({ error: 'Refresh token has been revoked' });
+        }
 
-        // ── 2. Clear the stored refresh token hash in MongoDB ─────────────────
-        await User.findByIdAndUpdate(decoded.id, { refreshTokenHash: null });
-
-        res.json({ message: 'Logged out successfully' });
+        // Issue new access token (keep same refresh token until it expires)
+        res.json({ accessToken: createAccessToken(user) });
     } catch (err) {
-        console.error('Logout error:', err.message);
+        logger.error({ err }, 'Refresh token error');
         res.status(500).json({ error: 'Server error' });
     }
 });
+
+// Logout — revoke this device's refresh token
+router.post('/logout', async (req, res) => {
+    try {
+        const { refreshToken } = req.body;
+        if (typeof refreshToken === 'string' && refreshToken) {
+            const hash = hashToken(refreshToken);
+            await User.updateOne({ refreshTokenHashes: hash }, { $pull: { refreshTokenHashes: hash } });
+        }
+        res.json({ message: 'Logged out' });
+    } catch (err) {
+        logger.error({ err }, 'Logout error');
+        res.status(500).json({ error: 'Server error' });
+    }
+});
+
+/**
+ * Derive a free username from an email address.
+ */
+async function generateUsername(email) {
+    const base = email.split('@')[0].replace(/[^a-zA-Z0-9_]/g, '_');
+    let username = base;
+    // Random, not counted up: that would take one query per user with the same name.
+    while (await User.exists({ username })) {
+        username = `${base}_${crypto.randomBytes(3).toString('hex')}`;
+    }
+    return username;
+}
 
 // Google OAuth — verify ID token and issue JWT pair
 router.post('/google', async (req, res) => {
     try {
         const { credential } = req.body;
-        if (!credential) {
+        if (typeof credential !== 'string' || !credential) {
             return res.status(400).json({ error: 'Google credential is required' });
         }
 
         if (!GOOGLE_CLIENT_ID) {
-            console.error('Google auth attempted but GOOGLE_CLIENT_ID is not configured');
+            logger.error('Google auth attempted but GOOGLE_CLIENT_ID is not configured');
             return res.status(500).json({ error: 'Google authentication is not configured on the server' });
         }
 
-        // Verify the Google ID token
-        const ticket = await googleClient.verifyIdToken({
-            idToken: credential,
-            audience: GOOGLE_CLIENT_ID
-        });
-
-        const payload = ticket.getPayload();
-        const { sub: googleId, email, name, picture } = payload;
-
-        if (!email) {
-            return res.status(400).json({ error: 'Email not provided by Google' });
+        let payload;
+        try {
+            const ticket = await googleClient.verifyIdToken({
+                idToken: credential,
+                audience: GOOGLE_CLIENT_ID
+            });
+            payload = ticket.getPayload();
+        } catch (err) {
+            logger.error({ err }, 'Google token verification failed');
+            return res.status(401).json({ error: 'Invalid or expired Google token' });
         }
 
-        // Find existing user by googleId or email
+        // Accounts are linked by email, so an unverified address could be used
+        // to take over someone else's account.
+        const { sub: googleId, email, email_verified: emailVerified, picture } = payload;
+        if (!email || !emailVerified) {
+            return res.status(400).json({ error: 'Your Google account has no verified email address' });
+        }
+
         let user = await User.findOne({ $or: [{ googleId }, { email }] });
-
-        if (user) {
-            // Link Google account if user exists by email but not yet linked
-            if (!user.googleId) {
-                user.googleId = googleId;
-                user.avatar = picture || user.avatar;
-                await user.save();
-            }
-        } else {
-            // Create a new user from Google profile
-            // Generate a unique username from the email prefix
-            let baseUsername = email.split('@')[0].replace(/[^a-zA-Z0-9_]/g, '_');
-            let username = baseUsername;
-            let counter = 1;
-            while (await User.findOne({ username })) {
-                username = `${baseUsername}_${counter++}`;
-            }
-
-            user = new User({
-                username,
+        if (!user) {
+            user = await User.create({
+                username: await generateUsername(email),
                 email,
                 googleId,
                 avatar: picture || null
                 // No password — OAuth user
             });
+        } else if (!user.googleId) {
+            // Link Google account if user exists by email but not yet linked
+            user.googleId = googleId;
+            user.avatar = picture || user.avatar;
             await user.save();
         }
 
-        const { accessToken, refreshToken } = await generateTokenPair(user);
-        res.json({
-            accessToken,
-            refreshToken,
-            user: {
-                id: user._id,
-                username: user.username,
-                email: user.email,
-                avatar: user.avatar
-            }
-        });
+        await sendLogin(res, user);
     } catch (err) {
-        console.error('Google auth error:', err.message);
-        if (err.message?.includes('Token used too late') || err.message?.includes('Invalid token')) {
-            return res.status(401).json({ error: 'Invalid or expired Google token' });
-        }
+        logger.error({ err }, 'Google auth error');
         res.status(500).json({ error: 'Google authentication failed' });
     }
 });

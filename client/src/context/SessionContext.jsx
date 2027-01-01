@@ -1,327 +1,309 @@
-import React, { createContext, useState, useContext, useEffect, useCallback, useRef } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from './AuthContext';
+import { getErrorMessage } from '../utils/apiClient';
+import { readCoverLetterStream } from '../utils/coverLetterStream';
 
-const SessionContext = createContext();
+const SessionContext = createContext(null);
+
+const ACTIVE_SESSION_KEY = 'jdfit_active_session';
+
+const byLastActive = (a, b) => new Date(b.lastActiveAt) - new Date(a.lastActiveAt);
+
+/** Everything derived from the uploaded documents. */
+const EMPTY_RESULTS = {
+    atsData: null,
+    skillGapData: null,
+    interviewData: null,
+    suggestions: null,
+    coverLetter: '',
+    chatMessages: [], // { role: 'user' | 'assistant' | 'system', content, ... }
+};
 
 export const SessionProvider = ({ children }) => {
-    const [sessionId, setSessionId] = useState(() => localStorage.getItem('jdfit_active_session') || null);
-    const [resumeFile, setResumeFile] = useState(null);
-    const [jdFile, setJdFile] = useState(null);
-    const [uploading, setUploading] = useState(false);
-
-    const [atsData, setAtsData] = useState(null);
-    const [skillGapData, setSkillGapData] = useState(null);
-    const [interviewData, setInterviewData] = useState(null);
-    const [suggestionsData, setSuggestionsData] = useState(null);
-    const [analyzing, setAnalyzing] = useState(false);
-    const [analysisError, setAnalysisError] = useState(null);
-
-
-
-    const [conversationHistory, setConversationHistory] = useState([]);
-    // Chat messages persist across tab navigation (lifted from ChatInterface)
-    const [chatMessages, setChatMessages] = useState([
-        { role: 'system', content: 'Upload your Resume and Job Description to start analyzing!' }
-    ]);
-    const [pastSessions, setPastSessions] = useState([]);
-    const [loadingSessions, setLoadingSessions] = useState(false);
-    const [loadingCachedData, setLoadingCachedData] = useState(false);
-
     const { api } = useAuth();
 
-    const isReady = !!sessionId && !!resumeFile && !!jdFile;
+    const [sessionId, setSessionId] = useState(null);
+    const [files, setFiles] = useState({}); // { resume?: { name }, jd?: { name } }
+    const [pastSessions, setPastSessions] = useState([]);
+    const [loadingSessions, setLoadingSessions] = useState(true);
+    const [hasMoreSessions, setHasMoreSessions] = useState(false);
+    const [loadingMoreSessions, setLoadingMoreSessions] = useState(false);
 
-    // Track whether we've already loaded cached data for the current session
-    const cachedSessionRef = useRef(null);
-    // Prevent duplicate LLM calls from StrictMode remounts / overlapping pages
-    const analysisInFlightRef = useRef(false);
+    const [results, setResults] = useState(EMPTY_RESULTS);
+    // Loading and error state per task: { [name]: { loading, error } }
+    const [tasks, setTasks] = useState({});
 
-    /**
-     * Handle 401 errors by forcing re-login
-     */
-    const handle401 = (error) => {
-        if (error.response?.status === 401) {
-            return true;
-        }
-        return false;
-    };
+    // Names of the tasks running for the current documents. Replaced by a new Set
+    // when the documents change, which marks all earlier tasks as outdated.
+    const runningRef = useRef(new Set());
+    const sessionIdRef = useRef(null);
+    const uploadQueueRef = useRef(Promise.resolve());
 
-    /**
-     * Fetch past sessions from the server.
-     */
+    const isReady = Boolean(sessionId && files.resume && files.jd);
+    const { chatMessages } = results;
+
     const fetchSessions = useCallback(async () => {
-        setLoadingSessions(true);
-        try {
-            const response = await api.get('/api/sessions');
-            setPastSessions(response.data);
-            return response.data;
-        } catch (error) {
-            console.error('Failed to fetch sessions', error);
-            return null;
-        } finally {
-            setLoadingSessions(false);
-        }
+        const { data, headers } = await api.get('/api/sessions');
+        setPastSessions(data);
+        setHasMoreSessions(headers['x-has-more'] === 'true');
+        return data;
     }, [api]);
 
-    /**
-     * Load cached analysis data from the server when a session becomes ready.
-     * This restores ATS score, skill gap, interview prep, and chat history
-     * instantly from MongoDB without re-calling the LLM.
-     */
-    const loadCachedData = useCallback(async (sid) => {
-        if (!sid || cachedSessionRef.current === sid) return;
-        cachedSessionRef.current = sid;
-        setLoadingCachedData(true);
-
+    /** Add the next page of older sessions to the history. */
+    const loadMoreSessions = useCallback(async () => {
+        setLoadingMoreSessions(true);
         try {
-            const response = await api.get(`/api/analyze/cached/${sid}`);
-            const { atsData: cachedAts, skillGapData: cachedSkillGap, interviewData: cachedInterview, conversationHistory: cachedHistory, suggestionsData: cachedSuggestions } = response.data;
-
-            if (cachedAts) setAtsData(cachedAts);
-            if (cachedSkillGap) setSkillGapData(cachedSkillGap);
-            if (cachedInterview) setInterviewData(cachedInterview);
-            if (cachedSuggestions) setSuggestionsData(cachedSuggestions);
-
-            // Restore conversation history
-            if (cachedHistory && cachedHistory.length > 0) {
-                setConversationHistory(cachedHistory);
-                // Rebuild chat messages from conversation history
-                const restoredMessages = [
-                    { role: 'system', content: 'Upload your Resume and Job Description to start analyzing!' },
-                    { role: 'system', content: 'Documents processed. You can now ask questions specifically about your fit for this role.' },
-                    ...cachedHistory.map(h => ({
-                        role: h.role === 'user' ? 'user' : 'assistant',
-                        content: h.content
-                    }))
-                ];
-                setChatMessages(restoredMessages);
-            }
+            const { data, headers } = await api.get('/api/sessions', {
+                params: { before: pastSessions.at(-1).lastActiveAt },
+            });
+            setPastSessions(prev => {
+                const known = new Set(prev.map(session => session.sessionId));
+                return [...prev, ...data.filter(session => !known.has(session.sessionId))];
+            });
+            setHasMoreSessions(headers['x-has-more'] === 'true');
         } catch (error) {
-            console.error('Failed to load cached data:', error);
-            // Non-fatal — user can still generate fresh results
+            console.error('Failed to fetch older sessions:', error); // the button stays for another try
         } finally {
-            setLoadingCachedData(false);
+            setLoadingMoreSessions(false);
         }
-    }, [api]);
-
-    // When session becomes ready, load cached data
-    useEffect(() => {
-        if (isReady && sessionId) {
-            loadCachedData(sessionId);
-        }
-    }, [isReady, sessionId, loadCachedData]);
+    }, [api, pastSessions]);
 
     /**
-     * Load a past session by setting the sessionId and file info.
+     * Show a session (or none) and drop everything about the previous documents.
+     * @param {string|null} id
+     * @param {Object | ((files: Object) => Object)} nextFiles
      */
-    const loadSession = (session) => {
-        setSessionId(session.sessionId);
-        const resume = session.files?.find(f => f.type === 'resume');
-        const jd = session.files?.find(f => f.type === 'jd');
-        // Create pseudo file objects with just the name for display
-        setResumeFile(resume ? { name: resume.filename } : null);
-        setJdFile(jd ? { name: jd.filename } : null);
-        // Reset analysis data — loadCachedData will restore from MongoDB
-        setAtsData(null);
-        setSkillGapData(null);
-        setInterviewData(null);
-        setSuggestionsData(null);
-        setAnalysisError(null);
-        setConversationHistory([]);
-        setChatMessages([
-            { role: 'system', content: 'Upload your Resume and Job Description to start analyzing!' }
-        ]);
-        // Reset cached session ref so loadCachedData triggers for the new session
-        cachedSessionRef.current = null;
-    };
+    const showSession = useCallback((id, nextFiles) => {
+        sessionIdRef.current = id;
+        setSessionId(id);
+        setFiles(nextFiles);
+        if (id) localStorage.setItem(ACTIVE_SESSION_KEY, id);
+        else localStorage.removeItem(ACTIVE_SESSION_KEY);
 
-    /**
-     * Start a fresh session.
-     */
-    const newSession = () => {
-        setSessionId(null);
-        localStorage.removeItem('jdfit_active_session');
-        setResumeFile(null);
-        setJdFile(null);
-        setAtsData(null);
-        setSkillGapData(null);
-        setInterviewData(null);
-        setSuggestionsData(null);
-
-        setAnalysisError(null);
-        setConversationHistory([]);
-        setChatMessages([
-            { role: 'system', content: 'Upload your Resume and Job Description to start analyzing!' }
-        ]);
-        cachedSessionRef.current = null;
-    };
-
-    /**
-     * Delete a session.
-     */
-    const deleteSessionById = async (sid) => {
-        try {
-            await api.delete(`/api/sessions/${sid}`);
-            setPastSessions(prev => prev.filter(s => s.sessionId !== sid));
-            // If we deleted the active session, reset
-            if (sid === sessionId) {
-                newSession();
-            }
-        } catch (error) {
-            console.error('Failed to delete session', error);
-        }
-    };
-
-    const handleUpload = async (file, type) => {
-        setUploading(true);
-        const formData = new FormData();
-        formData.append('file', file);
-        formData.append('type', type);
-        if (sessionId) {
-            formData.append('sessionId', sessionId);
-        }
-
-        try {
-            const response = await api.post('/api/upload', formData);
-
-            if (response.data.success) {
-                setSessionId(response.data.sessionId);
-                if (type === 'resume') setResumeFile(file);
-                if (type === 'jd') setJdFile(file);
-
-                // Reset analysis on new file (cache invalidated on server too)
-                setAtsData(null);
-                setSkillGapData(null);
-                setInterviewData(null);
-                setSuggestionsData(null);
-                setAnalysisError(null);
-                setConversationHistory([]);
-                setChatMessages([
-                    { role: 'system', content: 'Upload your Resume and Job Description to start analyzing!' }
-                ]);
-                cachedSessionRef.current = null;
-
-                // Refresh session list
-                fetchSessions();
-            }
-        } catch (error) {
-            console.error('Upload failed', error);
-            if (!handle401(error)) {
-                alert('Failed to upload file');
-            }
-        } finally {
-            setUploading(false);
-        }
-    };
-
-    const runAnalysis = useCallback(async (forceRefresh = false) => {
-        if (!sessionId) return;
-        // Already running elsewhere (e.g. StrictMode double effect)
-        if (analysisInFlightRef.current) return;
-        // Don't re-run if we already have data, unless explicitly refreshing
-        if (!forceRefresh && atsData && skillGapData) return;
-
-        analysisInFlightRef.current = true;
-        setAnalyzing(true);
-        setAnalysisError(null);
-        try {
-            const [atsRes, skillGapRes] = await Promise.all([
-                api.post('/api/analyze/score', { sessionId, forceRefresh }),
-                api.post('/api/analyze/skills', { sessionId, forceRefresh })
-            ]);
-
-            setAtsData(atsRes.data);
-            setSkillGapData(skillGapRes.data);
-        } catch (error) {
-            console.error('Analysis failed', error);
-            if (!handle401(error)) {
-                setAnalysisError('Analysis failed. Please try again.');
-            }
-        } finally {
-            analysisInFlightRef.current = false;
-            setAnalyzing(false);
-        }
-    }, [sessionId, atsData, skillGapData, api]);
-
-    const runInterviewPrep = useCallback(async (forceRefresh = false) => {
-        if (!sessionId) return;
-        try {
-            const res = await api.post('/api/analyze/interview-prep', { sessionId, forceRefresh });
-            setInterviewData(res.data);
-            return res.data;
-        } catch (error) {
-            console.error('Interview prep failed', error);
-            throw error;
-        }
-    }, [sessionId, api]);
-
-    const downloadReport = async () => {
-        try {
-            const response = await api.post('/api/report/generate', {
-                sessionId,
-                atsScore: atsData,
-                skillGap: skillGapData,
-                conversationHistory,
-                interviewPrep: interviewData,
-                resumeFilename: resumeFile?.name || 'Resume',
-                jdFilename: jdFile?.name || 'Job Description'
-            }, { responseType: 'blob' });
-
-            const url = window.URL.createObjectURL(new Blob([response.data]));
-            const link = document.createElement('a');
-            link.href = url;
-            link.setAttribute('download', 'analysis-report.pdf');
-            document.body.appendChild(link);
-            link.click();
-            link.remove();
-            window.URL.revokeObjectURL(url);
-        } catch (error) {
-            console.error('Report download failed', error);
-            alert('Failed to download report');
-        }
-    };
-
-    // Sync sessionId to localStorage
-    useEffect(() => {
-        if (sessionId) {
-            localStorage.setItem('jdfit_active_session', sessionId);
-        } else {
-            localStorage.removeItem('jdfit_active_session');
-        }
-    }, [sessionId]);
-
-    // Fetch sessions and restore active session on mount
-    useEffect(() => {
-        fetchSessions().then(sessions => {
-            if (!sessions) return;
-            // Use the state variable since we initialized it from localStorage synchronously
-            if (sessionId) {
-                const sessionToRestore = sessions.find(s => s.sessionId === sessionId);
-                if (sessionToRestore) {
-                    loadSession(sessionToRestore);
-                } else {
-                    // Session not found (deleted or wrong user context)
-                    newSession();
-                }
-            }
-        });
-        // eslint-disable-next-line react-hooks/exhaustive-deps
+        runningRef.current = new Set();
+        setTasks({});
+        setResults(EMPTY_RESULTS);
     }, []);
 
-    return (
-        <SessionContext.Provider value={{
-            sessionId, resumeFile, jdFile, uploading, isReady,
-            atsData, skillGapData, interviewData, suggestionsData, setSuggestionsData,
-            analyzing, analysisError,
-            conversationHistory, setConversationHistory,
-            chatMessages, setChatMessages,
-            pastSessions, loadingSessions, loadingCachedData,
-            handleUpload, runAnalysis, runInterviewPrep, downloadReport,
-            loadSession, newSession, deleteSessionById, fetchSessions
-        }}>
-            {children}
-        </SessionContext.Provider>
+    /**
+     * Run a request about the current documents, tracking its state in `tasks`.
+     * Does nothing if the same task is already running.
+     *
+     * @param {string} name
+     * @param {(apply: (update: Object | ((results: Object) => Object)) => void) => Promise<void>} request
+     *   Calls `apply` to merge its outcome into the results. Updates that arrive
+     *   after the documents changed are ignored.
+     * @param {string} errorMessage - Used when the server gives no reason
+     */
+    const runTask = useCallback(async (name, request, errorMessage) => {
+        const running = runningRef.current;
+        if (running.has(name)) return;
+        running.add(name);
+
+        const isCurrent = () => runningRef.current === running;
+        const apply = update => {
+            if (!isCurrent()) return;
+            setResults(prev => ({ ...prev, ...(typeof update === 'function' ? update(prev) : update) }));
+        };
+
+        setTasks(prev => ({ ...prev, [name]: { loading: true, error: null } }));
+        let error = null;
+        try {
+            await request(apply);
+        } catch (err) {
+            console.error(`Task "${name}" failed:`, err);
+            error = getErrorMessage(err, errorMessage);
+        }
+
+        running.delete(name);
+        if (isCurrent()) setTasks(prev => ({ ...prev, [name]: { loading: false, error } }));
+    }, []);
+
+    // ─── Sessions ────────────────────────────────────────────────────────────
+
+    const newSession = useCallback(() => showSession(null, {}), [showSession]);
+
+    /** Open a past session and restore its saved results without calling the LLM. */
+    const loadSession = useCallback((session) => {
+        const restored = {};
+        for (const { type, filename } of session.files) restored[type] = { name: filename };
+        showSession(session.sessionId, restored);
+
+        runTask('restore', async (apply) => {
+            const { data } = await api.get(`/api/analyze/cached/${session.sessionId}`);
+            apply({
+                atsData: data.atsData,
+                skillGapData: data.skillGapData,
+                interviewData: data.interviewData,
+                suggestions: data.suggestionsData?.suggestions ?? null,
+                coverLetter: data.coverLetter || '',
+                chatMessages: data.conversationHistory,
+            });
+        });
+    }, [api, showSession, runTask]);
+
+    /** Remove a session from the history at once, and put it back if that fails. */
+    const deleteSession = useCallback(async (session) => {
+        const id = session.sessionId;
+        setPastSessions(prev => prev.filter(other => other.sessionId !== id));
+        try {
+            await api.delete(`/api/sessions/${id}`);
+            if (id === sessionIdRef.current) newSession();
+        } catch (error) {
+            console.error('Failed to delete session:', error);
+            setPastSessions(prev => [...prev, session].sort(byLastActive));
+            alert(getErrorMessage(error, 'Failed to delete the session. Please try again.'));
+        }
+    }, [api, newSession]);
+
+    // On load, fetch the history and reopen the last active session.
+    useEffect(() => {
+        let cancelled = false;
+        // Uploads wait for this, so they join the reopened session.
+        uploadQueueRef.current = fetchSessions()
+            .then(sessions => {
+                if (cancelled) return;
+                const activeId = localStorage.getItem(ACTIVE_SESSION_KEY);
+                const active = sessions.find(session => session.sessionId === activeId);
+                if (active) loadSession(active);
+            })
+            .catch(error => console.error('Failed to fetch sessions:', error))
+            .finally(() => { if (!cancelled) setLoadingSessions(false); });
+        return () => { cancelled = true; };
+    }, [fetchSessions, loadSession]);
+
+    /**
+     * Upload a document into the current session.
+     * Uploads run one at a time: the first one creates the session that the
+     * second one has to join.
+     * @returns {Promise<void>} Rejects if the upload fails
+     */
+    const uploadDocument = useCallback((file, type) => {
+        const upload = async () => {
+            const targetId = sessionIdRef.current;
+            const formData = new FormData();
+            formData.append('type', type);
+            if (targetId) formData.append('sessionId', targetId);
+            formData.append('file', file);
+
+            const { data } = await api.post('/api/upload', formData);
+
+            // Leave the screen alone if the user opened another session meanwhile.
+            if (sessionIdRef.current === targetId) {
+                const uploaded = { [type]: { name: file.name } };
+                // The server starts a new session if the old one no longer exists.
+                showSession(data.sessionId, prev =>
+                    data.sessionId === targetId ? { ...prev, ...uploaded } : uploaded);
+            }
+            fetchSessions().catch(error => console.error('Failed to fetch sessions:', error));
+        };
+
+        const result = uploadQueueRef.current.then(upload);
+        uploadQueueRef.current = result.catch(() => {});
+        return result;
+    }, [api, showSession, fetchSessions]);
+
+    // ─── Analysis ────────────────────────────────────────────────────────────
+
+    /** Load the ATS score and skill gap; the server reuses saved results. */
+    const runAnalysis = useCallback(() => {
+        runTask('ats', async (apply) => {
+            const { data } = await api.post('/api/analyze/score', { sessionId });
+            apply({ atsData: data });
+        }, 'Failed to calculate your ATS score. Please try again.');
+
+        runTask('skillGap', async (apply) => {
+            const { data } = await api.post('/api/analyze/skills', { sessionId });
+            apply({ skillGapData: data });
+        }, 'Failed to analyze your skill gaps. Please try again.');
+    }, [api, sessionId, runTask]);
+
+    const runInterviewPrep = useCallback((forceRefresh) => runTask('interview', async (apply) => {
+        const { data } = await api.post('/api/analyze/interview-prep', { sessionId, forceRefresh });
+        apply({ interviewData: data });
+    }, 'Failed to generate questions. Please try again.'), [api, sessionId, runTask]);
+
+    const runSuggestions = useCallback(() => runTask('suggestions', async (apply) => {
+        const { data } = await api.post('/api/analyze/suggestions', { sessionId });
+        apply({ suggestions: data.suggestions });
+    }, 'Failed to generate suggestions. Please try again.'), [api, sessionId, runTask]);
+
+    /** Remember that the user copied a suggestion. */
+    const acceptSuggestion = useCallback((id) => {
+        setResults(prev => ({
+            ...prev,
+            suggestions: prev.suggestions?.map(suggestion =>
+                suggestion.id === id ? { ...suggestion, accepted: true } : suggestion) ?? null,
+        }));
+        api.patch(`/api/analyze/suggestions/${sessionId}/${id}`)
+            .catch(error => console.error('Failed to save accepted suggestion:', error));
+    }, [api, sessionId]);
+
+    // ─── Cover letter ────────────────────────────────────────────────────────
+
+    const setCoverLetter = useCallback(
+        coverLetter => setResults(prev => ({ ...prev, coverLetter })),
+        []
     );
+
+    const runCoverLetter = useCallback((options) => runTask('coverLetter', async (apply) => {
+        const response = await api.post('/api/cover-letter/generate', { sessionId, ...options }, {
+            adapter: 'fetch', // XHR cannot stream
+            responseType: 'stream',
+        });
+        let text = '';
+        for await (const content of readCoverLetterStream(response.data)) {
+            text += content;
+            apply({ coverLetter: text });
+        }
+    }, 'Failed to generate cover letter. Please try again.'), [api, sessionId, runTask]);
+
+    // ─── Chat ────────────────────────────────────────────────────────────────
+
+    const sendMessage = useCallback((question) => runTask('chat', async (apply) => {
+        const addMessage = message => apply(prev => ({ chatMessages: [...prev.chatMessages, message] }));
+
+        addMessage({ role: 'user', content: question });
+        try {
+            const { data } = await api.post('/api/chat', { sessionId, question });
+            addMessage({
+                role: 'assistant',
+                content: data.answer,
+                citations: data.citations,
+                relevanceScore: data.topRelevanceScore,
+            });
+        } catch (error) {
+            console.error('Chat failed:', error);
+            addMessage({
+                role: 'system',
+                content: getErrorMessage(error, 'Error generating response. Please try again.'),
+            });
+        }
+    }), [api, sessionId, runTask]);
+
+    const clearChat = useCallback(() => runTask('clearChat', async (apply) => {
+        apply({ chatMessages: [] });
+        try {
+            await api.delete(`/api/chat/${sessionId}`);
+        } catch (error) {
+            apply({ chatMessages });
+            throw error;
+        }
+    }, 'Failed to clear the conversation. Please try again.'), [api, sessionId, chatMessages, runTask]);
+
+    const value = useMemo(() => ({
+        sessionId, files, isReady, pastSessions, loadingSessions, hasMoreSessions, loadingMoreSessions, tasks, ...results,
+        loadMoreSessions, loadSession, newSession, deleteSession, uploadDocument,
+        runAnalysis, runInterviewPrep, runSuggestions, acceptSuggestion,
+        runCoverLetter, setCoverLetter, sendMessage, clearChat,
+    }), [
+        sessionId, files, isReady, pastSessions, loadingSessions, hasMoreSessions, loadingMoreSessions, tasks, results,
+        loadMoreSessions, loadSession, newSession, deleteSession, uploadDocument,
+        runAnalysis, runInterviewPrep, runSuggestions, acceptSuggestion,
+        runCoverLetter, setCoverLetter, sendMessage, clearChat,
+    ]);
+
+    return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
 };
 
 // eslint-disable-next-line react-refresh/only-export-components

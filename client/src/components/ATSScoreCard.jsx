@@ -1,5 +1,18 @@
-import React, { useEffect, useState } from 'react';
-import { TrendingUp, Target, FileCheck, Sparkles, ChevronDown, ChevronUp } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { BarChart2, Check, ChevronDown, ChevronUp, FileCheck, List, Minus, Sparkles, Target, TrendingUp, X } from 'lucide-react';
+
+const IconBox = ({ color, icon: Icon }) => (
+    <span className={`w-5 h-5 ${color} rounded-md border-2 border-zinc-900 flex items-center justify-center shrink-0`}>
+        <Icon size={12} className="text-zinc-900" strokeWidth={4} />
+    </span>
+);
+
+const DetailHeading = ({ color, icon, children }) => (
+    <p className="text-xs font-black text-zinc-500 uppercase tracking-widest mb-3 flex items-center gap-2">
+        <IconBox color={color} icon={icon} />
+        {children}
+    </p>
+);
 
 const ATSScoreCard = ({ data, loading }) => {
     const [animatedScore, setAnimatedScore] = useState(0);
@@ -8,16 +21,12 @@ const ATSScoreCard = ({ data, loading }) => {
     // Animate score counting up
     useEffect(() => {
         if (!data?.score) return;
-        let start = 0;
-        const end = data.score;
-        const duration = 1200;
-        const stepTime = duration / end;
-
+        let current = 0;
         const timer = setInterval(() => {
-            start += 1;
-            setAnimatedScore(start);
-            if (start >= end) clearInterval(timer);
-        }, stepTime);
+            current += 1;
+            setAnimatedScore(current);
+            if (current >= data.score) clearInterval(timer);
+        }, 1200 / data.score);
 
         return () => clearInterval(timer);
     }, [data?.score]);
@@ -43,8 +52,9 @@ const ATSScoreCard = ({ data, loading }) => {
 
     if (!data) return null;
 
-    const { score, summary, details } = data;
-    const breakdown = data.breakdown || {};
+    const { score, summary, details, breakdown } = data;
+    // Never show more than the current score, e.g. when a new result is lower.
+    const shownScore = Math.min(animatedScore, score);
 
     // Color based on score
     const getScoreColor = (s) => {
@@ -58,12 +68,12 @@ const ATSScoreCard = ({ data, loading }) => {
     // SVG circle math
     const radius = 62;
     const circumference = 2 * Math.PI * radius;
-    const offset = circumference - (animatedScore / 100) * circumference;
+    const offset = circumference - (shownScore / 100) * circumference;
 
     const breakdownItems = [
         {
             label: 'Keyword Match',
-            score: breakdown.keywordMatch || 0,
+            score: breakdown.keywordMatch,
             max: 25,
             icon: <Target size={16} strokeWidth={3} />,
             color: 'bg-lime-400',
@@ -71,7 +81,7 @@ const ATSScoreCard = ({ data, loading }) => {
         },
         {
             label: 'Semantic Alignment',
-            score: breakdown.semanticAlignment || breakdown.semanticSimilarity || 0,
+            score: breakdown.semanticAlignment,
             max: 30,
             icon: <Sparkles size={16} strokeWidth={3} />,
             color: 'bg-zinc-800',
@@ -79,7 +89,7 @@ const ATSScoreCard = ({ data, loading }) => {
         },
         {
             label: 'Experience Relevance',
-            score: breakdown.experienceRelevance || 0,
+            score: breakdown.experienceRelevance,
             max: 20,
             icon: <TrendingUp size={16} strokeWidth={3} />,
             color: 'bg-zinc-600',
@@ -87,7 +97,7 @@ const ATSScoreCard = ({ data, loading }) => {
         },
         {
             label: 'Formatting',
-            score: breakdown.formatting || 0,
+            score: breakdown.formatting,
             max: 15,
             icon: <FileCheck size={16} strokeWidth={3} />,
             color: 'bg-teal-400',
@@ -95,9 +105,9 @@ const ATSScoreCard = ({ data, loading }) => {
         },
         {
             label: 'Quantifiable Impact',
-            score: breakdown.quantifiableImpact || 0,
+            score: breakdown.quantifiableImpact,
             max: 10,
-            icon: <Target size={16} strokeWidth={3} />,
+            icon: <BarChart2 size={16} strokeWidth={3} />,
             color: 'bg-amber-400',
             trackColor: 'bg-amber-50'
         }
@@ -138,7 +148,7 @@ const ATSScoreCard = ({ data, loading }) => {
                     </svg>
                     <div className="absolute inset-0 flex flex-col items-center justify-center">
                         <span className={`text-5xl font-black font-headline ${colors.text}`}>
-                            {animatedScore}
+                            {shownScore}
                         </span>
                         <span className="text-xs font-bold text-zinc-400 uppercase tracking-widest mt-1">
                             / 100
@@ -193,12 +203,7 @@ const ATSScoreCard = ({ data, loading }) => {
                             {/* Matched Keywords */}
                             {details.matchedKeywords?.length > 0 && (
                                 <div>
-                                    <p className="text-xs font-black text-zinc-500 uppercase tracking-widest mb-3 flex items-center gap-2">
-                                        <div className="w-5 h-5 bg-lime-400 rounded-md border-2 border-zinc-900 flex items-center justify-center">
-                                            <span className="material-symbols-outlined text-[12px] font-bold text-zinc-900">check</span>
-                                        </div>
-                                        Matched Keywords
-                                    </p>
+                                    <DetailHeading color="bg-lime-400" icon={Check}>Matched Keywords</DetailHeading>
                                     <div className="flex flex-wrap gap-2">
                                         {details.matchedKeywords.map((kw, i) => (
                                             <span key={i} className="px-3 py-1 text-xs font-bold bg-lime-100 text-zinc-900 rounded-xl border-2 border-zinc-900 shadow-[2px_2px_0px_#18181b]">
@@ -212,12 +217,7 @@ const ATSScoreCard = ({ data, loading }) => {
                             {/* Missing Keywords */}
                             {details.missingKeywords?.length > 0 && (
                                 <div>
-                                    <p className="text-xs font-black text-zinc-500 uppercase tracking-widest mb-3 flex items-center gap-2">
-                                        <div className="w-5 h-5 bg-rose-400 rounded-md border-2 border-zinc-900 flex items-center justify-center">
-                                            <span className="material-symbols-outlined text-[12px] font-bold text-zinc-900">close</span>
-                                        </div>
-                                        Missing Keywords
-                                    </p>
+                                    <DetailHeading color="bg-rose-400" icon={X}>Missing Keywords</DetailHeading>
                                     <div className="flex flex-wrap gap-2">
                                         {details.missingKeywords.map((kw, i) => (
                                             <span key={i} className="px-3 py-1 text-xs font-bold bg-white text-zinc-900 rounded-xl border-2 border-zinc-900 shadow-[2px_2px_0px_#18181b] opacity-80 line-through decoration-rose-500 decoration-2">
@@ -231,20 +231,13 @@ const ATSScoreCard = ({ data, loading }) => {
                             {/* Formatting Checks */}
                             {details.formattingChecks && (
                                 <div>
-                                    <p className="text-xs font-black text-zinc-500 uppercase tracking-widest mb-3 flex items-center gap-2">
-                                        <div className="w-5 h-5 bg-zinc-200 rounded-md border-2 border-zinc-900 flex items-center justify-center">
-                                            <span className="material-symbols-outlined text-[12px] font-bold text-zinc-900">list</span>
-                                        </div>
-                                        Structure Checks
-                                    </p>
+                                    <DetailHeading color="bg-zinc-200" icon={List}>Structure Checks</DetailHeading>
                                     <div className="grid grid-cols-2 lg:grid-cols-3 gap-3">
                                         {Object.entries(details.formattingChecks).map(([key, val]) => (
                                             <div key={key} className="flex items-center gap-2 text-xs font-bold text-zinc-800 bg-white p-2 border-2 border-zinc-200 rounded-xl">
-                                                <div className={`w-5 h-5 rounded-md border-[1.5px] border-zinc-900 flex items-center justify-center ${val === true ? 'bg-lime-400' : val === 'partial' ? 'bg-amber-400' : 'bg-rose-400'}`}>
-                                                    <span className="material-symbols-outlined text-[12px] font-bold text-zinc-900">
-                                                        {val === true ? 'check' : val === 'partial' ? 'drag_handle' : 'close'}
-                                                    </span>
-                                                </div>
+                                                {val === true ? <IconBox color="bg-lime-400" icon={Check} />
+                                                    : val === 'partial' ? <IconBox color="bg-amber-400" icon={Minus} />
+                                                        : <IconBox color="bg-rose-400" icon={X} />}
                                                 {key.replace(/([A-Z])/g, ' $1').replace(/^./, s => s.toUpperCase())}
                                             </div>
                                         ))}

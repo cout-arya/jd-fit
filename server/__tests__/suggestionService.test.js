@@ -69,6 +69,14 @@ describe('bulletExistsInResume()', () => {
         expect(bulletExistsInResume('Developed REST APIs using Node.js', sampleResume)).toBe(true);
     });
 
+    it('should match a bullet that the PDF wrapped over two lines', () => {
+        const wrapped = 'Reduced deployment time by 40% through CI/CD automation\nacross twelve production services and three regions';
+        expect(bulletExistsInResume(
+            'Reduced deployment time by 40% through CI/CD automation across twelve production services and three regions',
+            wrapped
+        )).toBe(true);
+    });
+
     it('should return false for hallucinated bullet', () => {
         expect(bulletExistsInResume(
             'Implemented machine learning models using TensorFlow',

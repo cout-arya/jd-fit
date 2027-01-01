@@ -121,3 +121,69 @@ describe('POST /api/auth/refresh', () => {
         expect(res.status).toBe(401);
     });
 });
+
+describe('refresh token revocation', () => {
+    const credentials = { email: 'devices@test.com', password: 'Pass1234!' };
+    const login = async () => (await request(app).post('/api/auth/login').send(credentials)).body.refreshToken;
+    const refresh = refreshToken => request(app).post('/api/auth/refresh').send({ refreshToken });
+    const logout = refreshToken => request(app).post('/api/auth/logout').send({ refreshToken });
+
+    beforeEach(() => request(app).post('/api/auth/register').send({ username: 'devices', ...credentials }));
+
+    it('should reject a logged-out token, also after logging in again', async () => {
+        const first = await login();
+        await logout(first);
+        expect((await refresh(first)).status).toBe(401);
+
+        await login();
+        expect((await refresh(first)).status).toBe(401);
+    });
+
+    it('should keep other devices signed in', async () => {
+        const [laptop, phone] = [await login(), await login()];
+        await logout(laptop);
+        expect((await refresh(phone)).status).toBe(200);
+    });
+
+    it('should reject a non-string token (400)', async () => {
+        expect((await refresh({ $ne: null })).status).toBe(400);
+    });
+});
+
+describe('password hashing', () => {
+    const User = require('../models/User');
+    const email = 'old@test.com';
+    const login = password => request(app).post('/api/auth/login').send({ email, password });
+    const storedHash = async () => (await User.findOne({ email })).password;
+
+    /** An account created while passwords were still hashed with bcrypt. */
+    async function createOldAccount(password) {
+        const hash = await require('bcryptjs').hash(password, 4);
+        await User.collection.insertOne({ username: 'old', email, password: hash, refreshTokenHashes: [] });
+        return hash;
+    }
+
+    it('should store new passwords with Argon2id', async () => {
+        await request(app).post('/api/auth/register').send({ username: 'old', email, password: 'Pass1234!' });
+        expect(await storedHash()).toMatch(/^\$argon2id\$/);
+    });
+
+    it('should upgrade a bcrypt hash at the next correct login', async () => {
+        const oldHash = await createOldAccount('Pass1234!');
+
+        expect((await login('WrongPass!')).status).toBe(400);
+        expect(await storedHash()).toBe(oldHash);
+
+        expect((await login('Pass1234!')).status).toBe(200);
+        expect(await storedHash()).toMatch(/^\$argon2id\$/);
+
+        expect((await login('Pass1234!')).status).toBe(200);
+        expect((await login('WrongPass!')).status).toBe(400);
+    });
+
+    it('should not upgrade a password that bcrypt only checks in part', async () => {
+        const oldHash = await createOldAccount('x'.repeat(80));
+        expect((await login('x'.repeat(75))).status).toBe(200);
+        expect(await storedHash()).toBe(oldHash);
+    });
+});

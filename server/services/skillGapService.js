@@ -1,6 +1,7 @@
-const axios = require('axios');
+const { chatCompletionJson } = require('../utils/llmClient');
 const { LIMITS, clampText } = require('../utils/llmInput');
-const { getModel } = require('../utils/llmConfig');
+const { filterGarbageTerms, containsTerm } = require('../utils/skillTerms');
+const { logger } = require('../utils/logger');
 
 /**
  * Skill Gap Analysis Service
@@ -13,75 +14,34 @@ const { getModel } = require('../utils/llmConfig');
  * Extract skills from text using LLM.
  * @param {string} text - Document text (resume or JD).
  * @param {string} docType - 'resume' or 'jd'.
- * @returns {string[]} Array of extracted skills.
+ * @returns {Promise<{skills: string[], failed: boolean}>}
  */
 async function extractSkills(text, docType) {
     try {
-        const response = await axios.post(
-            'https://openrouter.ai/api/v1/chat/completions',
-            {
-                model: getModel(),
-                max_tokens: 1500,
-                messages: [
-                    {
-                        role: 'system',
-                        content: `You are a skill extraction engine. Output ONLY a JSON array of skill strings. No explanations, no markdown.
+        const skills = await chatCompletionJson({
+            messages: [
+                {
+                    role: 'system',
+                    content: `You are a skill extraction engine. Output ONLY a JSON array of skill strings. No explanations, no markdown.
 
 IMPORTANT: Only extract REAL professional skills, tools, technologies, and competencies.
 NEVER include PDF metadata, font names (Helvetica, Courier, Times-Roman), encoding types (WinAnsiEncoding, ASCII85Decode, FlateDecode), document structure terms (ProcSet, ImageB, ImageC, ImageI, ReportLab, XObject), or file format terms.`
-                    },
-                    {
-                        role: 'user',
-                        content: `Extract all technical skills, tools, frameworks, programming languages, soft skills, and domain expertise from this ${docType === 'jd' ? 'job description' : 'resume'}. Return a JSON array of strings.
+                },
+                {
+                    role: 'user',
+                    content: `Extract all technical skills, tools, frameworks, programming languages, soft skills, and domain expertise from this ${docType === 'jd' ? 'job description' : 'resume'}. Return a JSON array of strings.
 
 Text:
-${clampText(text, docType === 'jd' ? LIMITS.jd : LIMITS.resume)}`
-                    }
-                ],
-                temperature: 0.1
-            },
-            {
-                headers: {
-                    'Authorization': `Bearer ${process.env.OPENROUTER_API_KEY}`,
-                    'HTTP-Referer': process.env.APP_URL || 'http://localhost:5000',
-                    'X-Title': 'Resume Analyzer'
+${clampText(text, LIMITS[docType])}`
                 }
-            }
-        );
-
-        const content = response.data.choices[0].message.content.trim();
-        const jsonStr = content.replace(/```json\n?/g, '').replace(/```\n?/g, '').trim();
-        const parsed = JSON.parse(jsonStr);
-        return Array.isArray(parsed) ? filterGarbageSkills(parsed) : [];
+            ],
+            temperature: 0.1
+        });
+        return { skills: filterGarbageTerms(skills), failed: false };
     } catch (error) {
-        console.error(`Skill extraction error (${docType}):`, error.message);
-        return filterGarbageSkills(fallbackSkillExtraction(text));
+        logger.error({ err: error }, `Skill extraction error (${docType})`);
+        return { skills: fallbackSkillExtraction(text), failed: true };
     }
-}
-
-/**
- * Filter out PDF metadata terms that might leak into skill lists.
- */
-function filterGarbageSkills(skills) {
-    const garbage = new Set([
-        'pdf', 'reportlab', 'reportlab pdf library', 'ascii85decode', 'flatedecode',
-        'type1', 'truetype', 'winansiencoding', 'macromanencoding',
-        'helvetica', 'helvetica-bold', 'helvetica-oblique', 'courier', 'courier-bold',
-        'times-roman', 'times-bold', 'symbol', 'zapfdingbats',
-        'procset', 'imageb', 'imagec', 'imagei', 'xobject',
-        'font', 'extgstate', 'baseencoding', 'fontdescriptor',
-        'mediabox', 'cropbox', 'contents', 'resources'
-    ]);
-
-    return skills.filter(s => {
-        const lower = s.toLowerCase().trim();
-        if (garbage.has(lower)) return false;
-        if (lower.length < 2) return false;
-        if (/^[0-9a-f]{6,}$/i.test(lower)) return false;
-        // Filter encoding/font-related terms
-        if (/encoding|decode|font|glyph|cmap/i.test(lower) && lower.length < 20) return false;
-        return true;
-    });
 }
 
 /**
@@ -102,26 +62,22 @@ function fallbackSkillExtraction(text) {
         'communication', 'leadership', 'problem solving', 'teamwork', 'project management'
     ];
 
-    const textLower = text.toLowerCase();
-    return commonSkills.filter(skill => textLower.includes(skill));
+    return commonSkills.filter(skill => containsTerm(text, skill));
 }
 
 // ─── Skill Matching & Categorization ────────────────────────────────────────
 
 /**
  * Use LLM to categorize JD skills against resume skills.
+ * @returns {Promise<{matched: string[], partial: Array, missing: string[], failed: boolean}>}
  */
 async function categorizeSkills(jdSkills, resumeSkills) {
     try {
-        const response = await axios.post(
-            'https://openrouter.ai/api/v1/chat/completions',
-            {
-                model: getModel(),
-                max_tokens: 1500,
-                messages: [
-                    {
-                        role: 'system',
-                        content: `You are a skill matching engine. Compare job description skills against resume skills and categorize them.
+        const { matched, partial, missing } = await chatCompletionJson({
+            messages: [
+                {
+                    role: 'system',
+                    content: `You are a skill matching engine. Compare job description skills against resume skills and categorize them.
 Output ONLY valid JSON with this exact structure:
 {
   "matched": ["skill1", "skill2"],
@@ -134,34 +90,32 @@ Rules:
 - "partial": JD skill is partially matched — the resume has a related but not identical skill
 - "missing": JD skill has no match at all in the resume
 No explanations. Output ONLY JSON.`
-                    },
-                    {
-                        role: 'user',
-                        content: `JD Skills: ${JSON.stringify(jdSkills)}
+                },
+                {
+                    role: 'user',
+                    content: `JD Skills: ${JSON.stringify(jdSkills)}
 
 Resume Skills: ${JSON.stringify(resumeSkills)}
 
 Categorize each JD skill.`
-                    }
-                ],
-                temperature: 0.1
-            },
-            {
-                headers: {
-                    'Authorization': `Bearer ${process.env.OPENROUTER_API_KEY}`,
-                    'HTTP-Referer': process.env.APP_URL || 'http://localhost:5000',
-                    'X-Title': 'Resume Analyzer'
                 }
-            }
-        );
-
-        const content = response.data.choices[0].message.content.trim();
-        const jsonStr = content.replace(/```json\n?/g, '').replace(/```\n?/g, '').trim();
-        return JSON.parse(jsonStr);
+            ],
+            temperature: 0.1
+        });
+        if (![matched, partial, missing].every(Array.isArray)) {
+            throw new Error('The AI returned an unexpected format');
+        }
+        const isString = value => typeof value === 'string';
+        return {
+            matched: matched.filter(isString),
+            partial,
+            missing: missing.filter(isString),
+            failed: false
+        };
     } catch (error) {
-        console.error('Skill categorization error:', error.message);
+        logger.error({ err: error }, 'Skill categorization error');
         // Fallback: simple string matching
-        return fallbackCategorization(jdSkills, resumeSkills);
+        return { ...fallbackCategorization(jdSkills, resumeSkills), failed: true };
     }
 }
 
@@ -200,92 +154,80 @@ function fallbackCategorization(jdSkills, resumeSkills) {
 // ─── Suggestion Generation ──────────────────────────────────────────────────
 
 /**
- * Generate improvement suggestions for missing skills using LLM.
+ * Add an improvement suggestion to every missing skill.
+ * Skills the LLM skips, or all of them if the call fails, get generic advice.
  * @param {string[]} missingSkills - Array of missing skill names.
- * @returns {Array<{skill: string, suggestion: string}>}
+ * @returns {Promise<Array<{skill: string, suggestion: string}>>}
  */
-async function generateSuggestions(missingSkills) {
+async function addSuggestions(missingSkills) {
     if (!missingSkills.length) return [];
 
+    const suggestionsBySkill = new Map();
     try {
-        const response = await axios.post(
-            'https://openrouter.ai/api/v1/chat/completions',
-            {
-                model: getModel(),
-                max_tokens: 1500,
-                messages: [
-                    {
-                        role: 'system',
-                        content: `You are a career advisor. For each missing skill, provide a specific, actionable suggestion on how to add it to a resume.
+        const results = await chatCompletionJson({
+            messages: [
+                {
+                    role: 'system',
+                    content: `You are a career advisor. For each missing skill, provide a specific, actionable suggestion on how to add it to a resume.
 Output ONLY a JSON array with objects having "skill" and "suggestion" keys.
 Keep suggestions concise (1-2 sentences) and practical.
 No markdown, no explanations outside the JSON.`
-                    },
-                    {
-                        role: 'user',
-                        content: `Generate resume improvement suggestions for these missing skills: ${JSON.stringify(missingSkills)}`
-                    }
-                ],
-                temperature: 0.4
-            },
-            {
-                headers: {
-                    'Authorization': `Bearer ${process.env.OPENROUTER_API_KEY}`,
-                    'HTTP-Referer': process.env.APP_URL || 'http://localhost:5000',
-                    'X-Title': 'Resume Analyzer'
+                },
+                {
+                    role: 'user',
+                    content: `Generate resume improvement suggestions for these missing skills: ${JSON.stringify(missingSkills)}`
                 }
-            }
-        );
-
-        const content = response.data.choices[0].message.content.trim();
-        const jsonStr = content.replace(/```json\n?/g, '').replace(/```\n?/g, '').trim();
-        return JSON.parse(jsonStr);
+            ],
+            temperature: 0.4,
+            maxTokens: 2500
+        });
+        for (const { skill, suggestion } of results) {
+            suggestionsBySkill.set(String(skill).toLowerCase(), suggestion);
+        }
     } catch (error) {
-        console.error('Suggestion generation error:', error.message);
-        // Fallback suggestions
-        return missingSkills.map(skill => ({
-            skill,
-            suggestion: `Consider gaining experience with ${skill} through online courses, personal projects, or certifications, and add it to your resume.`
-        }));
+        logger.error({ err: error }, 'Suggestion generation error');
     }
+
+    return missingSkills.map(skill => ({
+        skill,
+        suggestion: suggestionsBySkill.get(skill.toLowerCase()) ||
+            `Consider gaining experience with ${skill} through online courses, personal projects, or certifications, and add it to your resume.`
+    }));
 }
 
 // ─── Main Analysis Function ─────────────────────────────────────────────────
 
 /**
  * Perform complete skill gap analysis between resume and job description.
+ * `degraded: true` means an AI step failed and simple text matching was used,
+ * so callers should not cache the result.
  * @param {string} resumeText - Resume text content.
  * @param {string} jdText - Job description text content.
- * @returns {Object} Skill gap analysis result.
+ * @returns {Promise<Object>} Skill gap analysis result.
  */
 async function analyzeSkillGap(resumeText, jdText) {
-    // Step 1: Extract skills from both documents in parallel
-    const [jdSkills, resumeSkills] = await Promise.all([
+    const [jd, resume] = await Promise.all([
         extractSkills(jdText, 'jd'),
         extractSkills(resumeText, 'resume')
     ]);
 
     // Keep the comparison prompt bounded regardless of document length.
-    const boundedJdSkills = jdSkills.slice(0, 80);
-    const boundedResumeSkills = resumeSkills.slice(0, 120);
+    const jdSkills = jd.skills.slice(0, 80);
+    const resumeSkills = resume.skills.slice(0, 120);
 
-    // Step 2: Categorize skills
-    const categorized = await categorizeSkills(boundedJdSkills, boundedResumeSkills);
-
-    // Step 3: Generate suggestions for missing skills
-    const missingWithSuggestions = await generateSuggestions(categorized.missing || []);
+    const { matched, partial, missing, failed } = await categorizeSkills(jdSkills, resumeSkills);
+    const matchRate = Math.round((matched.length / Math.max(jdSkills.length, 1)) * 100);
 
     return {
-        matched: categorized.matched || [],
-        partial: categorized.partial || [],
-        missing: missingWithSuggestions,
+        matched,
+        partial,
+        missing: await addSuggestions(missing),
         meta: {
             totalJDSkills: jdSkills.length,
             totalResumeSkills: resumeSkills.length,
-            matchRate: categorized.matched
-                ? Math.round((categorized.matched.length / Math.max(jdSkills.length, 1)) * 100)
-                : 0
-        }
+            matchRate: Math.min(100, matchRate)
+        },
+        degraded: jd.failed || resume.failed || failed
     };
 }
 

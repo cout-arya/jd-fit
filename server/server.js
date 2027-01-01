@@ -1,118 +1,34 @@
-require('dotenv').config();
+require('dotenv').config({ quiet: true });
 const express = require('express');
 const cors = require('cors');
 const mongoose = require('mongoose');
 const rateLimit = require('express-rate-limit');
-const { MemoryStore } = require('express-rate-limit');
-const { RedisStore } = require('rate-limit-redis');
 const apiRoutes = require('./routes/api');
 const authRoutes = require('./routes/auth');
 const analyzeRoutes = require('./routes/analyzeRoutes');
 const reportRoutes = require('./routes/reportRoutes');
 const coverLetterRoutes = require('./routes/coverLetter');
+const { requestLogger, startLatencyReports } = require('./middleware/requestLogger');
+const HybridRateLimitStore = require('./utils/hybridRateLimitStore');
+const { logger } = require('./utils/logger');
 const { getClient, getRedisStatus, isRedisAvailable } = require('./utils/redisClient');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
+// Render and Kubernetes stop a server 30 seconds after asking it to shut down.
+const SHUTDOWN_TIMEOUT_MS = 25 * 1000;
 
 // ─── Redis Initialization ────────────────────────────────────────────────────
 // Eagerly connect so the client is ready before the first request.
 // Graceful degradation: if Redis is unreachable the app still works via MongoDB.
-const redisClient = getClient();
-
-/**
- * Rate-limit store that prefers Redis but transparently falls back to an
- * in-memory store. The previous implementation decided once at import time,
- * while ioredis was still connecting, so it always chose memory. This
- * delegating store re-checks availability on every request.
- */
-class HybridRateLimitStore {
-    constructor(prefix) {
-        this.memory = new MemoryStore();
-        this.redis = new RedisStore({
-            sendCommand: (...args) => redisClient.call(...args),
-            prefix: `rl:${prefix}:`,
-        });
-        this.redisReady = false;
-        this.options = null;
-        // Keys are shared across instances when Redis is up.
-        this.localKeys = false;
-    }
-
-    init(options) {
-        this.options = options;
-        return this.memory.init(options);
-    }
-
-    /**
-     * Initialise the Redis store only once it is actually reachable.
-     * RedisStore.init loads Lua scripts through Redis, so calling it while
-     * ioredis is still connecting creates rejected promises.
-     */
-    async ensureRedisReady() {
-        if (this.redisReady || !isRedisAvailable() || !this.options) return this.redisReady;
-        try {
-            await this.redis.init(this.options);
-            this.redisReady = true;
-        } catch {
-            this.redisReady = false;
-        }
-        return this.redisReady;
-    }
-
-    async increment(key) {
-        if (isRedisAvailable() && await this.ensureRedisReady()) {
-            try {
-                return await this.redis.increment(key);
-            } catch {
-                // Redis went away mid-request — fall through to memory.
-                this.redisReady = false;
-            }
-        }
-        return this.memory.increment(key);
-    }
-
-    async decrement(key) {
-        if (isRedisAvailable() && await this.ensureRedisReady()) {
-            try {
-                return await this.redis.decrement(key);
-            } catch {
-                this.redisReady = false;
-            }
-        }
-        return this.memory.decrement(key);
-    }
-
-    async resetKey(key) {
-        if (isRedisAvailable() && await this.ensureRedisReady()) {
-            try {
-                await this.redis.resetKey(key);
-            } catch {
-                this.redisReady = false;
-            }
-        }
-        return this.memory.resetKey(key);
-    }
-
-    async get(key) {
-        if (isRedisAvailable() && await this.ensureRedisReady()) {
-            try {
-                return await this.redis.get(key);
-            } catch {
-                this.redisReady = false;
-            }
-        }
-        return this.memory.get(key);
-    }
-}
-
-function buildRateLimitStore(prefix) {
-    return new HybridRateLimitStore(prefix);
-}
+getClient();
 
 // ─── Trust Proxy ─────────────────────────────────────────────────────────────
 // Required for Render and express-rate-limit to correctly identify client IPs
 app.set('trust proxy', 1);
+
+// First, so that rejected requests are logged too
+app.use(requestLogger);
 
 // ─── COOP Header for Google Sign-In ──────────────────────────────────────────
 // Google Identity Services (GIS) popup requires this header so the popup can
@@ -123,7 +39,7 @@ app.use((req, res, next) => {
 });
 
 // ─── CORS Configuration ─────────────────────────────────────────────────────
-// Only origins listed in ALLOWED_ORIGINS may call the API from a browser.
+// Only these origins may call the API from a browser.
 const DEFAULT_ALLOWED_ORIGINS = [
     'http://localhost:5173',
     'http://localhost:3000',
@@ -136,18 +52,19 @@ const DEFAULT_ALLOWED_ORIGINS = [
 
 // Defaults are always allowed; ALLOWED_ORIGINS adds extra origins (custom
 // domains, preview deployments) instead of replacing the safe defaults.
-const allowedOrigins = [...new Set(
-    `${DEFAULT_ALLOWED_ORIGINS.join(',')},${process.env.ALLOWED_ORIGINS || ''}`
+const allowedOrigins = new Set([
+    ...DEFAULT_ALLOWED_ORIGINS,
+    ...(process.env.ALLOWED_ORIGINS || '')
         .split(',')
         .map(origin => origin.trim().replace(/\/+$/, ''))
-        .filter(Boolean)
-)];
+        .filter(Boolean),
+]);
 
 const corsOptions = {
     origin(origin, callback) {
         // Requests without an Origin header (curl, health checks, server-to-server)
         // are allowed; browsers always send Origin for cross-site requests.
-        if (!origin || allowedOrigins.includes(origin)) {
+        if (!origin || allowedOrigins.has(origin)) {
             return callback(null, true);
         }
         const error = new Error(`Origin ${origin} is not allowed by CORS`);
@@ -156,7 +73,9 @@ const corsOptions = {
     },
     credentials: true,
     methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization']
+    allowedHeaders: ['Content-Type', 'Authorization'],
+    exposedHeaders: ['X-Has-More'],
+    maxAge: 7200 // seconds a browser may skip its preflight request
 };
 app.use(cors(corsOptions));
 
@@ -164,6 +83,12 @@ app.use(cors(corsOptions));
 // Report generation posts analysis JSON, so give it slightly more than the
 // default 100 kB while still bounding request size.
 app.use(express.json({ limit: '1mb' }));
+// Express 5 leaves req.body undefined when there is no body to parse. Default
+// to {} so handlers answer "X is required" instead of crashing.
+app.use((req, res, next) => {
+    req.body ??= {};
+    next();
+});
 
 // ─── Rate Limiting ───────────────────────────────────────────────────────────
 // Redis-backed stores survive server restarts. Falls back to in-memory on
@@ -173,7 +98,7 @@ const apiLimiter = rateLimit({
     max: 500,                   // 500 requests per hour (general API)
     standardHeaders: true,
     legacyHeaders: false,
-    store: buildRateLimitStore('api'),
+    store: new HybridRateLimitStore('api'),
     message: { error: 'Too many requests. Please try again in an hour.' }
 });
 
@@ -183,14 +108,14 @@ const analyzeLimiter = rateLimit({
     max: 50,                    // 50 LLM calls per hour
     standardHeaders: true,
     legacyHeaders: false,
-    store: buildRateLimitStore('analyze'),
+    store: new HybridRateLimitStore('analyze'),
     message: { error: 'Too many analysis requests. Please try again later.' }
 });
 
 const authLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,  // 15 minutes
     max: 20,                    // 20 attempts per 15 min
-    store: buildRateLimitStore('auth'),
+    store: new HybridRateLimitStore('auth'),
     message: { error: 'Too many login attempts. Please wait 15 minutes.' }
 });
 
@@ -205,22 +130,22 @@ app.use('/api/', apiLimiter);
 
 // ─── Routes ──────────────────────────────────────────────────────────────────
 app.use('/api/auth', authRoutes);
-app.use('/api', apiRoutes);
 app.use('/api/analyze', analyzeRoutes);
 app.use('/api/report', reportRoutes);
 app.use('/api/cover-letter', coverLetterRoutes);
+// Last, because its auth check applies to everything under /api
+app.use('/api', apiRoutes);
 
 // Health-check (includes database state so a dead DB is visible)
 app.get('/health', (req, res) => {
     const dbUp = mongoose.connection.readyState === 1;
-    const redisUp = isRedisAvailable();
     const redisStatus = getRedisStatus();
     res.status(dbUp ? 200 : 503).json({
         status: dbUp ? 'ok' : 'degraded',
         database: dbUp ? 'up' : 'down',
-        redis: redisUp ? 'up' : 'down',
+        redis: isRedisAvailable() ? 'up' : 'down',
         redisConfigured: redisStatus.configured,
-        ...(!redisUp && redisStatus.error ? { redisError: redisStatus.error } : {}),
+        ...(redisStatus.error ? { redisError: redisStatus.error } : {}),
     });
 });
 
@@ -232,7 +157,6 @@ app.use((req, res) => {
 // ─── Centralised Error Handler ───────────────────────────────────────────────
 // Ensures uploads, malformed JSON and CORS failures return JSON instead of
 // Express's default HTML error page.
-// eslint-disable-next-line no-unused-vars
 app.use((err, req, res, next) => {
     if (res.headersSent) return next(err);
 
@@ -253,7 +177,7 @@ app.use((err, req, res, next) => {
     }
 
     const status = err.status || 500;
-    if (status >= 500) console.error('Unhandled error:', err);
+    if (status >= 500) logger.error({ err }, 'Unhandled error');
     return res.status(status).json({
         error: status >= 500 ? 'Internal server error' : err.message,
     });
@@ -263,26 +187,40 @@ app.use((err, req, res, next) => {
 async function start() {
     const mongoUri = process.env.MONGO_URI || 'mongodb://localhost:27017/resume_analyzer';
     if (!process.env.MONGO_URI) {
-        console.error('WARNING: MONGO_URI is not set. Falling back to local MongoDB.');
+        logger.warn('MONGO_URI is not set. Falling back to local MongoDB.');
     }
 
     try {
-        await mongoose.connect(mongoUri);
-        console.log('MongoDB connected');
+        await mongoose.connect(mongoUri, { serverSelectionTimeoutMS: 15000, socketTimeoutMS: 45000 });
+        logger.info('MongoDB connected');
     } catch (err) {
-        console.error('MongoDB connection error:', err.message);
+        logger.error({ err }, 'MongoDB connection error');
         // In production, refuse to start a half-broken API.
         if (process.env.NODE_ENV === 'production') {
             process.exit(1);
         }
-        console.warn('Continuing without MongoDB. Data features will fail.');
+        logger.warn('Continuing without MongoDB. Data features will fail.');
     }
 
-    app.listen(PORT, () => {
-        console.log(`Server running on port ${PORT}`);
+    const server = app.listen(PORT, (error) => {
+        if (error) throw error; // for example, the port is taken
+        logger.info({ port: PORT }, 'Server running');
+    });
+    startLatencyReports();
+
+    // Hosts send SIGTERM when a new version takes over. Finish the running
+    // requests first, so a deploy does not cut off someone's analysis.
+    process.once('SIGTERM', () => {
+        logger.info('Shutting down');
+        setTimeout(() => process.exit(1), SHUTDOWN_TIMEOUT_MS).unref();
+        server.close(async () => {
+            await mongoose.disconnect();
+            process.exit(0);
+        });
     });
 }
 
-start();
+// Only start when run directly, so tests can import the app.
+if (require.main === module) start();
 
 module.exports = app;

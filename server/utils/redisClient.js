@@ -1,7 +1,9 @@
 const Redis = require('ioredis');
+const { logger } = require('./logger');
+
+const MAX_RETRY_DELAY_MS = 30 * 1000;
 
 let client = null;
-let isConnected = false;
 let lastError = null;
 let lastLoggedError = '';
 
@@ -117,55 +119,35 @@ function getClient() {
 
     try {
         client = new Redis(redisUrl, {
-            // Reconnect strategy: exponential backoff capped at 10s
-            retryStrategy(times) {
-                if (times > 10) {
-                    console.warn('[Redis] Max reconnect attempts reached. Operating without cache.');
-                    return null; // stop retrying
-                }
-                return Math.min(times * 200, 10000);
-            },
-            // Don't throw on connection failure — let app continue
-            lazyConnect: false,
-            enableReadyCheck: true,
+            // Never give up: the app works without Redis in the meantime, and
+            // a long-running server must recover after an outage.
+            retryStrategy: times => Math.min(times * 200, MAX_RETRY_DELAY_MS),
             maxRetriesPerRequest: 1,
             connectTimeout: 5000,
         });
     } catch (err) {
         lastError = classifyError(err);
-        console.warn(`[Redis] Could not initialise client (${lastError}). Operating without cache.`);
+        logger.warn(`[Redis] Could not initialise client (${lastError}). Operating without cache.`);
         client = null;
         return null;
     }
 
-    console.log(`[Redis] Connecting to ${describeUrl(redisUrl)}${configured ? '' : ' (default; REDIS_URL not configured)'}`);
-
-    client.on('connect', () => {
-        isConnected = true;
-        lastError = null;
-        lastLoggedError = '';
-        console.log('[Redis] Connected ✓');
-    });
+    logger.info(`[Redis] Connecting to ${describeUrl(redisUrl)}${configured ? '' : ' (default; REDIS_URL not configured)'}`);
 
     client.on('ready', () => {
-        isConnected = true;
         lastError = null;
         lastLoggedError = '';
+        logger.info('[Redis] Connected ✓');
     });
 
     client.on('error', (err) => {
-        isConnected = false;
         lastError = classifyError(err);
         // Only log unique errors, not every reconnect attempt.
         const detail = `${lastError}: ${sanitizeError(err)}`;
         if (detail !== lastLoggedError) {
             lastLoggedError = detail;
-            console.warn(`[Redis] Unavailable — app running without cache (${detail})`);
+            logger.warn(`[Redis] Unavailable — app running without cache (${detail})`);
         }
-    });
-
-    client.on('close', () => {
-        isConnected = false;
     });
 
     return client;
@@ -175,19 +157,14 @@ function getClient() {
  * Check if Redis is currently connected and usable.
  */
 function isRedisAvailable() {
-    return isConnected && client && client.status === 'ready';
+    return client?.status === 'ready';
 }
 
 /**
  * Safe diagnostic summary for `/health`. Never contains credentials.
  */
 function getRedisStatus() {
-    let configured = false;
-    try {
-        configured = resolveRedisUrl().configured;
-    } catch {
-        configured = Boolean(process.env.REDIS_URL);
-    }
+    const { configured } = resolveRedisUrl();
     return {
         configured,
         error: configured && !isRedisAvailable() ? lastError : null,
@@ -207,16 +184,12 @@ async function safeGet(key) {
 }
 
 /**
- * Safe SET with optional TTL (seconds).
+ * Safe SET with a TTL in seconds.
  */
-async function safeSet(key, value, ttlSeconds = null) {
+async function safeSet(key, value, ttlSeconds) {
     if (!isRedisAvailable()) return false;
     try {
-        if (ttlSeconds) {
-            await client.set(key, value, 'EX', ttlSeconds);
-        } else {
-            await client.set(key, value);
-        }
+        await client.set(key, value, 'EX', ttlSeconds);
         return true;
     } catch {
         return false;
@@ -236,19 +209,6 @@ async function safeDel(...keys) {
     }
 }
 
-/**
- * Safe EXISTS — checks if a key exists.
- */
-async function safeExists(key) {
-    if (!isRedisAvailable()) return false;
-    try {
-        const result = await client.exists(key);
-        return result === 1;
-    } catch {
-        return false;
-    }
-}
-
 module.exports = {
     getClient,
     getRedisStatus,
@@ -256,5 +216,4 @@ module.exports = {
     safeGet,
     safeSet,
     safeDel,
-    safeExists,
 };

@@ -2,13 +2,12 @@ FROM node:20-alpine
 
 WORKDIR /app
 
+ENV NODE_ENV=production
+
 COPY package*.json ./
-RUN npm ci --only=production
+RUN npm ci --omit=dev
 
 COPY . .
-
-# Ensure data directory exists for the runtime vector store
-RUN mkdir -p data
 
 EXPOSE 5000
 

@@ -1,13 +1,17 @@
-const axios = require('axios');
-const { v4: uuidv4 } = require('uuid');
+const { randomUUID } = require('crypto');
+const { chatCompletionJson } = require('../utils/llmClient');
 const { LIMITS, clampText } = require('../utils/llmInput');
-const { getModel } = require('../utils/llmConfig');
+const { logger } = require('../utils/logger');
 
 /**
  * Resume Bullet Suggestion Service
  * Analyzes resume bullets against a JD and generates improvement suggestions
  * with hallucination validation.
  */
+
+const CONFIDENCE_LEVELS = ['high', 'medium', 'low'];
+const CATEGORIES = ['quantification', 'keywords', 'impact', 'clarity', 'relevance'];
+const MAX_SUGGESTIONS = 8;
 
 /**
  * Simple Levenshtein-based similarity (0–1).
@@ -52,11 +56,13 @@ function similarity(a, b) {
  * Tries exact substring match first, then fuzzy line-by-line comparison.
  */
 function bulletExistsInResume(bullet, resumeText, threshold = 0.8) {
-    const cleanBullet = bullet.trim().toLowerCase();
-    const cleanResume = resumeText.toLowerCase();
+    // Ignore whitespace differences: PDFs wrap long bullets over several lines,
+    // while the LLM quotes them as one.
+    const collapse = text => text.toLowerCase().replace(/\s+/g, ' ').trim();
+    const cleanBullet = collapse(bullet);
 
     // Fast path: exact substring
-    if (cleanResume.includes(cleanBullet)) return true;
+    if (collapse(resumeText).includes(cleanBullet)) return true;
 
     // Fuzzy match against each line / bullet point in the resume
     const lines = resumeText.split(/[\n\r]+/).filter(l => l.trim().length > 10);
@@ -74,7 +80,8 @@ function bulletExistsInResume(bullet, resumeText, threshold = 0.8) {
  * @param {string} jobDescription
  * @param {string[]} matchedSkills
  * @param {string[]} missingSkills
- * @returns {Object} { suggestions: [...], totalCount: number }
+ * @returns {Promise<{suggestions: Array, totalCount: number, failed: boolean}>}
+ *   `failed: true` means the LLM call failed, as opposed to finding nothing to improve.
  */
 async function generateSuggestions(resumeText, jobDescription, matchedSkills = [], missingSkills = []) {
     try {
@@ -115,63 +122,34 @@ STRICT OUTPUT FORMAT — return only valid JSON, no markdown, no explanation:
   ]
 }`;
 
-        const response = await axios.post(
-            'https://openrouter.ai/api/v1/chat/completions',
-            {
-                model: getModel(),
-                max_tokens: 1500,
-                messages: [
-                    { role: 'system', content: 'You are a resume optimization expert. Return only valid JSON.' },
-                    { role: 'user', content: prompt }
-                ],
-                temperature: 0.4
-            },
-            {
-                headers: {
-                    'Authorization': `Bearer ${process.env.OPENROUTER_API_KEY}`,
-                    'HTTP-Referer': process.env.APP_URL || 'http://localhost:5000',
-                    'X-Title': 'Resume Analyzer'
-                }
-            }
-        );
-
-        const content = response.data.choices[0].message.content.trim();
-
-        // Strip markdown fences
-        const jsonStr = content.replace(/```json\n?/g, '').replace(/```\n?/g, '').trim();
-        const parsed = JSON.parse(jsonStr);
-
-        let suggestions = Array.isArray(parsed.suggestions) ? parsed.suggestions : [];
-
-        // ── Hallucination validation ─────────────────────────────────────────
-        suggestions = suggestions.filter(s => {
-            if (!s.originalBullet || !s.rewrittenBullet || !s.reason) return false;
-            return bulletExistsInResume(s.originalBullet, resumeText, 0.8);
+        const parsed = await chatCompletionJson({
+            messages: [
+                { role: 'system', content: 'You are a resume optimization expert. Return only valid JSON.' },
+                { role: 'user', content: prompt }
+            ],
+            temperature: 0.4
         });
 
-        // Cap at 8
-        suggestions = suggestions.slice(0, 8);
+        const isText = value => typeof value === 'string' && value.trim().length > 0;
+        const suggestions = parsed.suggestions
+            // Hallucination check: the quoted bullet must really be in the resume.
+            .filter(s => [s.originalBullet, s.rewrittenBullet, s.reason].every(isText) &&
+                bulletExistsInResume(s.originalBullet, resumeText))
+            .slice(0, MAX_SUGGESTIONS)
+            .map(s => ({
+                id: randomUUID(),
+                originalBullet: s.originalBullet,
+                reason: s.reason,
+                rewrittenBullet: s.rewrittenBullet,
+                confidence: CONFIDENCE_LEVELS.includes(s.confidence) ? s.confidence : 'medium',
+                category: CATEGORIES.includes(s.category) ? s.category : 'clarity',
+                accepted: false
+            }));
 
-        // Assign UUIDs and normalize fields
-        suggestions = suggestions.map(s => ({
-            id: uuidv4(),
-            originalBullet: s.originalBullet,
-            reason: s.reason,
-            rewrittenBullet: s.rewrittenBullet,
-            confidence: ['high', 'medium', 'low'].includes(s.confidence) ? s.confidence : 'medium',
-            category: ['quantification', 'keywords', 'impact', 'clarity', 'relevance'].includes(s.category)
-                ? s.category : 'clarity',
-            accepted: false
-        }));
-
-        return {
-            suggestions,
-            totalCount: suggestions.length
-        };
-
+        return { suggestions, totalCount: suggestions.length, failed: false };
     } catch (error) {
-        console.error('Suggestion generation error:', error.message);
-        return { suggestions: [], totalCount: 0 };
+        logger.error({ err: error }, 'Suggestion generation error');
+        return { suggestions: [], totalCount: 0, failed: true };
     }
 }
 

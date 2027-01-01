@@ -1,3 +1,5 @@
+import { ArrowRight, ChartColumn, CircleCheck, Globe, TrendingUp } from 'lucide-react';
+
 export default function Features() {
   return (
     <section id="features" className="py-24 bg-white">
@@ -20,7 +22,7 @@ export default function Features() {
           <div className="md:col-span-2 bg-zinc-50 rounded-[2.5rem] p-10 flex flex-col md:flex-row gap-10 items-center border-4 border-zinc-900 shadow-[8px_8px_0px_#18181b] hover:-translate-y-1 transition-transform overflow-hidden relative">
             <div className="flex-1 relative z-10">
               <div className="w-16 h-16 bg-lime-400 rounded-2xl flex items-center justify-center text-zinc-900 mb-6 border-2 border-zinc-900 shadow-[4px_4px_0px_#18181b]">
-                <span className="material-symbols-outlined text-3xl">analytics</span>
+                <ChartColumn size={30} />
               </div>
 
               <h3 className="font-headline font-black text-3xl mb-4 text-zinc-900">
@@ -87,7 +89,7 @@ export default function Features() {
 
             <div className="relative z-10">
               <div className="w-14 h-14 bg-zinc-800 text-lime-400 rounded-2xl flex items-center justify-center mb-6 border border-zinc-700">
-                <span className="material-symbols-outlined text-2xl">language</span>
+                <Globe size={24} />
               </div>
 
               <h3 className="font-headline font-black text-2xl mb-4">
@@ -102,12 +104,12 @@ export default function Features() {
             <div className="space-y-3 relative z-10">
               <div className="bg-zinc-800/80 p-4 rounded-2xl border border-zinc-700 flex justify-between items-center backdrop-blur-sm">
                 <span className="text-sm font-bold text-zinc-200">Cloud Architecture</span>
-                <span className="material-symbols-outlined text-lime-400 text-lg">check_circle</span>
+                <CircleCheck size={18} className="text-lime-400 shrink-0" />
               </div>
 
               <div className="bg-zinc-800/80 p-4 rounded-2xl border border-zinc-700 flex justify-between items-center backdrop-blur-sm">
                 <span className="text-sm font-bold text-zinc-200">Strategic Vision</span>
-                <span className="material-symbols-outlined text-lime-400 text-lg">check_circle</span>
+                <CircleCheck size={18} className="text-lime-400 shrink-0" />
               </div>
             </div>
           </div>
@@ -118,7 +120,7 @@ export default function Features() {
             <div className="grid md:grid-cols-2 gap-16 items-center">
               <div>
                 <div className="w-16 h-16 bg-zinc-100 rounded-2xl flex items-center justify-center text-zinc-900 mb-6 border-2 border-zinc-900 shadow-[4px_4px_0px_#18181b]">
-                  <span className="material-symbols-outlined text-3xl">trending_up</span>
+                  <TrendingUp size={30} />
                 </div>
 
                 <h3 className="font-headline font-black text-3xl mb-4 text-zinc-900">
@@ -131,9 +133,7 @@ export default function Features() {
 
                 <button className="flex items-center gap-2 text-zinc-900 font-black hover:gap-4 transition-all uppercase tracking-wider text-sm">
                   Explore Gap Insights
-                  <span className="material-symbols-outlined">
-                    arrow_forward
-                  </span>
+                  <ArrowRight size={24} />
                 </button>
               </div>
 

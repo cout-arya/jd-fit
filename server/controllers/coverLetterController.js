@@ -1,126 +1,113 @@
 const { generateCoverLetterStream, generateCoverLetterPDF } = require('../services/coverLetterService');
-const Session = require('../models/Session');
+const { getSessionTexts, saveResults } = require('../services/sessionService');
+const { logger } = require('../utils/logger');
 
 /**
  * Cover Letter Controller
  * Handles SSE streaming generation and PDF download.
  */
 
+const VALID_TONES = ['formal', 'confident', 'concise'];
+
+/**
+ * Yield text fragments from an OpenRouter SSE stream.
+ */
+async function* readContent(stream) {
+    // Decode as UTF-8 across chunk boundaries; decoding each chunk on its own
+    // would garble characters such as ’ that are split between two chunks.
+    stream.setEncoding('utf8');
+
+    let buffer = '';
+    for await (const chunk of stream) {
+        buffer += chunk;
+        const lines = buffer.split('\n');
+        // Keep the final (possibly partial) line for the next chunk.
+        buffer = lines.pop();
+        for (const line of lines) yield* parseLine(line);
+    }
+    yield* parseLine(buffer);
+}
+
+function* parseLine(line) {
+    if (!line.startsWith('data: ')) return; // keep-alive comments, blank lines
+    const data = line.slice(6).trim();
+    if (!data || data === '[DONE]') return;
+
+    let event;
+    try {
+        event = JSON.parse(data);
+    } catch {
+        return; // provider-specific, non-JSON events
+    }
+    if (event.error) throw new Error(event.error.message || 'The AI provider reported an error');
+    const content = event.choices?.[0]?.delta?.content;
+    if (content) yield content;
+}
+
 /**
  * POST /api/cover-letter/generate
  * Stream cover letter generation via SSE.
+ * Body: { sessionId, companyName?, jobTitle?, tone?, personalNotes? }
  */
 exports.generateHandler = async (req, res) => {
-    try {
-        const { sessionId, resumeText, jobDescription, companyName, jobTitle, tone, personalNotes } = req.body;
-        const userId = req.user.id;
+    const { sessionId, companyName, jobTitle, tone, personalNotes } = req.body;
 
-        if (!sessionId || !resumeText || !jobDescription) {
-            return res.status(400).json({ error: 'Session ID, resume text, and job description are required' });
+    // If the client disconnects we keep generating and save the letter, so it is
+    // there when they come back. Only the writes have to stop.
+    const send = (payload) => {
+        if (!res.writableEnded && !res.destroyed) res.write(`data: ${payload}\n\n`);
+    };
+
+    try {
+        if (!sessionId) {
+            return res.status(400).json({ error: 'Session ID is required' });
         }
 
-        const validTones = ['formal', 'confident', 'concise'];
-        const selectedTone = validTones.includes(tone) ? tone : 'formal';
-
-        // Verify session ownership
-        const session = await Session.findOne({ sessionId });
-        if (!session || session.userId.toString() !== userId.toString()) {
+        const texts = await getSessionTexts(sessionId, req.user.id);
+        if (!texts) {
             return res.status(404).json({ error: 'Session not found or access denied' });
         }
 
-        // Set SSE headers
+        const { resumeText, jdText, docIds } = texts;
+        if (!resumeText || !jdText) {
+            return res.status(400).json({
+                error: 'Both resume and job description must be uploaded before generating a cover letter'
+            });
+        }
+
         res.setHeader('Content-Type', 'text/event-stream');
         res.setHeader('Cache-Control', 'no-cache');
         res.setHeader('Connection', 'keep-alive');
         res.setHeader('X-Accel-Buffering', 'no');
-        if (typeof res.flushHeaders === 'function') res.flushHeaders();
+        res.flushHeaders();
 
-        let fullText = '';
-        let sseBuffer = '';
-        let closed = false;
-
-        const send = (payload) => {
-            if (closed || res.writableEnded) return;
-            res.write(`data: ${JSON.stringify(payload)}\n\n`);
-        };
-
-        /**
-         * Parse one complete SSE line. A network chunk can end in the middle
-         * of a JSON line, so callers must only pass whole lines.
-         */
-        const processLine = (line) => {
-            if (!line.startsWith('data: ')) return;
-            const data = line.slice(6).trim();
-            if (!data || data === '[DONE]') return;
-
-            try {
-                const parsed = JSON.parse(data);
-                const content = parsed.choices?.[0]?.delta?.content;
-                if (content) {
-                    fullText += content;
-                    send({ content });
-                }
-            } catch {
-                // Ignore keep-alives / provider-specific events
-            }
-        };
-
-        const streamResponse = await generateCoverLetterStream(
-            resumeText, jobDescription, companyName, jobTitle, selectedTone, personalNotes
+        const stream = await generateCoverLetterStream(
+            resumeText,
+            jdText,
+            companyName,
+            jobTitle,
+            VALID_TONES.includes(tone) ? tone : 'formal',
+            personalNotes
         );
 
-        streamResponse.data.on('data', (chunk) => {
-            sseBuffer += chunk.toString();
-            const lines = sseBuffer.split('\n');
-            // Keep the final (possibly partial) line for the next chunk.
-            sseBuffer = lines.pop() || '';
-            lines.forEach(processLine);
-        });
+        let coverLetter = '';
+        for await (const content of readContent(stream)) {
+            coverLetter += content;
+            send(JSON.stringify({ content }));
+        }
+        if (!coverLetter) throw new Error('The AI returned an empty cover letter');
 
-        streamResponse.data.on('end', async () => {
-            if (sseBuffer.trim()) processLine(sseBuffer.trim());
-
-            // Persist to session
-            try {
-                await Session.updateOne(
-                    { sessionId },
-                    { $set: { coverLetter: fullText, lastActiveAt: new Date() } }
-                );
-            } catch (err) {
-                console.error('[CoverLetter] MongoDB save error:', err);
-            }
-
-            if (!res.writableEnded) {
-                res.write('data: [DONE]\n\n');
-                res.end();
-            }
-            closed = true;
-        });
-
-        streamResponse.data.on('error', (err) => {
-            console.error('Stream error:', err);
-            send({ error: 'Stream interrupted' });
-            closed = true;
-            if (!res.writableEnded) res.end();
-        });
-
-        // Handle client disconnect
-        req.on('close', () => {
-            closed = true;
-            streamResponse.data.destroy();
-        });
+        await saveResults(sessionId, docIds, { coverLetter });
+        send('[DONE]');
+        res.end();
 
     } catch (error) {
-        console.error('Cover letter generation error:', error);
-        // If headers haven't been sent, return JSON error
+        logger.error({ err: error }, 'Cover letter generation error');
         if (!res.headersSent) {
-            res.status(500).json({ error: 'Failed to generate cover letter' });
-        } else {
-            if (!res.writableEnded) {
-                res.write(`data: ${JSON.stringify({ error: 'Generation failed' })}\n\n`);
-                res.end();
-            }
+            return res.status(500).json({ error: 'Failed to generate cover letter' });
         }
+        send(JSON.stringify({ error: 'Failed to generate cover letter. Please try again.' }));
+        res.end();
     }
 };
 
@@ -130,13 +117,13 @@ exports.generateHandler = async (req, res) => {
  */
 exports.downloadPDFHandler = async (req, res) => {
     try {
-        const { text, companyName, jobTitle, tone } = req.body;
+        const { text, companyName, jobTitle } = req.body;
 
-        if (!text) {
+        if (typeof text !== 'string' || !text.trim()) {
             return res.status(400).json({ error: 'Cover letter text is required' });
         }
 
-        const doc = generateCoverLetterPDF(text, { companyName, jobTitle, tone });
+        const doc = generateCoverLetterPDF(text, { companyName, jobTitle });
 
         const safeCompany = String(companyName || 'draft')
             .toLowerCase()
@@ -145,11 +132,10 @@ exports.downloadPDFHandler = async (req, res) => {
 
         res.setHeader('Content-Type', 'application/pdf');
         res.setHeader('Content-Disposition', `attachment; filename="cover-letter-${safeCompany}.pdf"`);
-
         doc.pipe(res);
 
     } catch (error) {
-        console.error('Cover letter PDF error:', error);
+        logger.error({ err: error }, 'Cover letter PDF error');
         res.status(500).json({ error: 'Failed to generate PDF' });
     }
 };
